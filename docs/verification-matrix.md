@@ -23,6 +23,12 @@ Status: `todo` / `partial` / `done`.
 | M4-07 | M4 | Higher-order function SMA menghasilkan closure rata-rata jendela kronologis yang aligned | `analytics_tests::simple_moving_average_*` | done |
 | M4-08 | M4 | Higher-order function EMA menghasilkan closure smoothing rekursif dengan alpha tervalidasi | `analytics_tests::exponential_moving_average_*` | done |
 | M4-09 | M4 | Regresi linear laju pengeringan kelembapan dalam `%/jam` | `analytics_tests::drying_rate_regression_*` | done |
+| M4-10 | M4 | Defisit air irigasi (L/m²) = (target - aktual)/100 × kedalaman akar (mm); tidak ada irigasi jika target tercapai; masukan di luar batas fisik ditolak | `decision::irrigation::tests::matches_spec_example_80_liters_192_minutes`, `no_irrigation_when_at_or_above_target`, `deeper_roots_need_more_water`, `rejects_physically_invalid_input` | done |
+| M4-11 | M4 | Durasi irigasi dari volume dan debit emitter, dibulatkan ke atas; konfigurasi tidak valid ditolak | `decision::irrigation::tests::duration_rounds_up`, `rejects_invalid_config` | done |
+| M4-12 | M4 | Ameliorasi: dolomit untuk pH di bawah minimum, belerang untuk pH di atas maksimum, dosis dari faktor penyangga tekstur | `decision::amendment::tests::matches_spec_example_275_g_lime`, `lime_dose_scales_with_texture`, `alkaline_soil_gets_sulfur`, `no_action_inside_optimal_range`, `dose_grows_with_deviation` | done |
+| M4-13 | M4 | Resep DSS gabungan: irigasi dari pembacaan terakhir, ameliorasi dari rata-rata pH, hanya pembacaan usable | `decision::tests::irrigation_follows_latest_reading_not_the_mean`, `ignores_bad_quality_readings`, `prescribes_both_actions_for_dry_acidic_soil` | done |
+| M4-14 | M4 | Dashboard CLI/ASCII murni: nilai di layar hanya dari masukan, panel kelembapan, pH, EC, risiko, tren, anomali, rekomendasi | `presentation::tests::contract_every_displayed_value_comes_from_the_inputs`, `contract_same_inputs_give_identical_output`, `contract_render_code_has_no_clock_or_random_source`, `multi_param_view_shows_moisture_ph_and_ec_panels` | done |
+| M4-15 | M4 | Skor SQI tampil di dashboard | - | todo |
 | M5-01 | M5 | Rekomendasi khusus tanaman dan fase tumbuh | `m5_expert::tests` | partial |
 | M5-02 | M5 | Rekomendasi dapat ditelusuri (aturan yang menyala) | `m5_expert::tests::fired_rules_are_recorded` | done |
 | M6-01 | M6 | Plugin tidak kompatibel ditolak | `m6_plugin::tests::incompatible_plugin_is_rejected` | done |

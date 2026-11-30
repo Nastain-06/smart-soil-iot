@@ -94,6 +94,13 @@ impl AmendmentAction {
         }
     }
 
+    pub fn target_ph(&self) -> f32 {
+        match self {
+            Self::ApplyAgriculturalLime { target_ph, .. }
+            | Self::ApplyElementalSulfur { target_ph, .. } => *target_ph,
+        }
+    }
+
     pub fn rationale(&self) -> &str {
         match self {
             Self::ApplyAgriculturalLime { rationale, .. }
