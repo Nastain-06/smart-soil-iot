@@ -11,6 +11,7 @@
 use std::io::{self, BufRead, Write};
 
 use chrono::{Duration, Utc};
+use m4_analytics::analytics::anomaly::RiskConfig;
 use m4_analytics::decision::{
     prescribe, AmendmentConfig, DecisionConfig, IrrigationConfig, SoilTexture,
 };
@@ -20,15 +21,22 @@ use soil_contracts::mock::FakeSensorGenerator;
 use soil_contracts::{DeviceId, PlotId, QualityFlag, ReadingWindow, SoilReading};
 
 /// ASUMSI DEMO untuk lahan gambut. Ganti dengan angka dari rekomendasi agronomis
-/// komoditas yang dipakai. Faktor dolomit memakai nilai tekstur lempung dari dokumen M4.
+/// komoditas yang dipakai. Rentang pH diambil dari `RiskConfig` M4 supaya skor risiko
+/// pH dan rekomendasi ameliorasi memakai satu rentang yang sama (tidak saling bertentangan).
+/// Faktor dolomit memakai nilai tekstur lempung dari dokumen M4.
 fn peat_demo_config() -> DecisionConfig {
+    let risk = RiskConfig::default();
     DecisionConfig {
         irrigation: IrrigationConfig {
             target_moisture_pct: 70.0,
             root_depth_cm: 25.0,
             emitter_flow_lph_per_m2: 25.0,
         },
-        amendment: AmendmentConfig::for_texture(SoilTexture::Loamy, 4.5, 5.5),
+        amendment: AmendmentConfig::for_texture(
+            SoilTexture::Loamy,
+            risk.ph_ideal_min,
+            risk.ph_ideal_max,
+        ),
     }
 }
 
@@ -38,6 +46,7 @@ enum Scenario {
     Dry,
     Waterlogged,
     Acidic,
+    Salinity,
     Random,
 }
 
@@ -49,14 +58,15 @@ impl Scenario {
             "3" => Some(Self::Waterlogged),
             "4" => Some(Self::Acidic),
             "5" => Some(Self::Random),
+            "6" => Some(Self::Salinity),
             _ => None,
         }
     }
 }
 
-/// Bangun 36 sampel (tiap 10 menit): kelembapan dan pH bergerak linear dari `start` ke `end`
+/// Bangun 36 sampel (tiap 10 menit): kelembapan, pH, dan EC bergerak linear dari awal ke akhir
 /// dengan goyangan kecil deterministik supaya grafik terlihat seperti data sensor.
-fn trajectory(m: (f32, f32), ph: (f32, f32)) -> ReadingWindow {
+fn trajectory(m: (f32, f32), ph: (f32, f32), ec: (f32, f32)) -> ReadingWindow {
     const N: usize = 36;
     let (dev, plot) = (DeviceId::new(), PlotId::new());
     let t0 = Utc::now() - Duration::minutes(10 * N as i64);
@@ -71,7 +81,7 @@ fn trajectory(m: (f32, f32), ph: (f32, f32)) -> ReadingWindow {
                 moisture_pct: lerp(m.0, m.1, i) + wobble,
                 temperature_c: 27.0,
                 ph: lerp(ph.0, ph.1, i) + wobble * 0.02,
-                ec_ms_cm: 0.5,
+                ec_ms_cm: lerp(ec.0, ec.1, i),
                 quality: QualityFlag::Good,
             }
         })
@@ -101,12 +111,25 @@ fn random_window(seed: u64) -> ReadingWindow {
 
 fn build_window(s: Scenario, seed: u64) -> (&'static str, ReadingWindow) {
     match s {
-        Scenario::Normal => ("Kondisi normal", trajectory((72.0, 73.0), (5.0, 5.0))),
-        Scenario::Dry => ("Tanah mengering", trajectory((46.0, 18.0), (4.9, 4.9))),
-        Scenario::Waterlogged => ("Genangan air", trajectory((72.0, 94.0), (5.0, 4.9))),
+        Scenario::Normal => (
+            "Kondisi normal",
+            trajectory((72.0, 73.0), (4.5, 4.5), (0.5, 0.5)),
+        ),
+        Scenario::Dry => (
+            "Tanah mengering",
+            trajectory((46.0, 18.0), (4.5, 4.5), (0.5, 0.6)),
+        ),
+        Scenario::Waterlogged => (
+            "Genangan air",
+            trajectory((72.0, 94.0), (4.5, 4.4), (0.5, 0.4)),
+        ),
         Scenario::Acidic => (
             "Tanah gambut sangat masam",
-            trajectory((74.0, 72.0), (4.2, 3.5)),
+            trajectory((74.0, 72.0), (3.4, 2.8), (0.5, 0.5)),
+        ),
+        Scenario::Salinity => (
+            "Salinitas meningkat",
+            trajectory((70.0, 70.0), (4.5, 4.5), (0.6, 3.4)),
         ),
         Scenario::Random => (
             "Data acak sensor (FakeSensorGenerator)",
@@ -130,7 +153,7 @@ fn show(s: Scenario, seed: u64, opts: &RenderOptions) {
         window: &window,
         analysis: &analysis,
         prescription: &prescription,
-        sqi: None, // diisi setelah modul SQI (Anggota 2) tersedia
+        sqi: None, // TODO: isi dengan skor dari calculate_sqi (Anggota 2) setelah src/analytics/sqi.rs masuk
     };
     print!("{}", render_dashboard(&view, opts));
 }
@@ -142,6 +165,7 @@ fn print_menu() {
     println!(" 3) Genangan air      -> peringatan waterlogging");
     println!(" 4) Gambut masam      -> rekomendasi kapur dolomit");
     println!(" 5) Data acak sensor  (angka berbeda tiap dipilih)");
+    println!(" 6) Salinitas naik    -> panel EC dan peringatan salinitas");
     println!(" q) Keluar");
     print!("Pilihan: ");
     let _ = io::stdout().flush();
