@@ -174,9 +174,7 @@ pub fn calculate_moisture_subscore(moisture_pct: f64, cfg: &SqiConfig) -> f64 {
 
 /// Menghitung sub-skor pH tanah (0.0–100.0) berdasarkan deviasi dari rentang ideal.
 pub fn calculate_ph_subscore(ph: f64, cfg: &SqiConfig) -> f64 {
-    let deviation = (cfg.ph_ideal_min - ph)
-        .max(ph - cfg.ph_ideal_max)
-        .max(0.0);
+    let deviation = (cfg.ph_ideal_min - ph).max(ph - cfg.ph_ideal_max).max(0.0);
     ((1.0 - deviation / cfg.ph_tolerance) * 100.0).clamp(0.0, 100.0)
 }
 

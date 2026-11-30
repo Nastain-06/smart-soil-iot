@@ -62,10 +62,8 @@ pub fn slope_per_hour(points: &[(DateTime<Utc>, f32)]) -> Option<f32> {
     if points.len() < 2 || points.iter().any(|(_, y)| !y.is_finite()) {
         return None;
     }
-    let points_f64: Vec<(DateTime<Utc>, f64)> = points
-        .iter()
-        .map(|&(ts, y)| (ts, f64::from(y)))
-        .collect();
+    let points_f64: Vec<(DateTime<Utc>, f64)> =
+        points.iter().map(|&(ts, y)| (ts, f64::from(y))).collect();
     let slope = linear_regression_slope(&points_f64)? as f32;
     slope.is_finite().then_some(slope)
 }
@@ -322,8 +320,14 @@ mod tests {
                 .expect("tren harus ada")
         };
 
-        assert_eq!(by_param(Parameter::Moisture).direction, TrendDirection::Falling);
-        assert!(approx_eq(by_param(Parameter::Moisture).slope_per_hour, -6.0));
+        assert_eq!(
+            by_param(Parameter::Moisture).direction,
+            TrendDirection::Falling
+        );
+        assert!(approx_eq(
+            by_param(Parameter::Moisture).slope_per_hour,
+            -6.0
+        ));
 
         assert_eq!(by_param(Parameter::Ph).direction, TrendDirection::Falling);
         assert!(approx_eq(by_param(Parameter::Ph).slope_per_hour, -0.30));
@@ -331,7 +335,13 @@ mod tests {
         assert_eq!(by_param(Parameter::Ec).direction, TrendDirection::Rising);
         assert!(approx_eq(by_param(Parameter::Ec).slope_per_hour, 0.60));
 
-        assert_eq!(by_param(Parameter::Temperature).direction, TrendDirection::Stable);
-        assert!(approx_eq(by_param(Parameter::Temperature).slope_per_hour, 0.0));
+        assert_eq!(
+            by_param(Parameter::Temperature).direction,
+            TrendDirection::Stable
+        );
+        assert!(approx_eq(
+            by_param(Parameter::Temperature).slope_per_hour,
+            0.0
+        ));
     }
 }
