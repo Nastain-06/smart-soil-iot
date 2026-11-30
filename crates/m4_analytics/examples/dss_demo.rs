@@ -12,13 +12,14 @@ use std::io::{self, BufRead, Write};
 
 use chrono::{Duration, Utc};
 use m4_analytics::analytics::anomaly::RiskConfig;
+use m4_analytics::analytics::sqi::calculate_sqi;
 use m4_analytics::decision::{
     prescribe, AmendmentConfig, DecisionConfig, IrrigationConfig, SoilTexture,
 };
 use m4_analytics::pipeline::process_soil_pipeline;
 use m4_analytics::presentation::{render_dashboard, DashboardView, RenderOptions};
 use soil_contracts::mock::FakeSensorGenerator;
-use soil_contracts::{DeviceId, PlotId, QualityFlag, ReadingWindow, SoilReading};
+use soil_contracts::{DeviceId, Parameter, PlotId, QualityFlag, ReadingWindow, SoilReading};
 
 /// ASUMSI DEMO untuk lahan gambut. Ganti dengan angka dari rekomendasi agronomis
 /// komoditas yang dipakai. Rentang pH diambil dari `RiskConfig` M4 supaya skor risiko
@@ -149,11 +150,25 @@ fn show(s: Scenario, seed: u64, opts: &RenderOptions) {
         Ok(p) => p,
         Err(e) => return println!("DSS gagal: {e}"),
     };
+    let sqi_score = {
+        let last_m = window
+            .series(Parameter::Moisture)
+            .last()
+            .map(|(_, v)| *v as f64);
+        let last_ph = window.series(Parameter::Ph).last().map(|(_, v)| *v as f64);
+        let last_ec = window.series(Parameter::Ec).last().map(|(_, v)| *v as f64);
+        match (last_m, last_ph, last_ec) {
+            (Some(m), Some(ph), Some(ec)) => {
+                calculate_sqi(m, ph, ec).ok().map(|res| res.score as f32)
+            }
+            _ => None,
+        }
+    };
     let view = DashboardView {
         window: &window,
         analysis: &analysis,
         prescription: &prescription,
-        sqi: None, // TODO: isi dengan skor dari calculate_sqi (Anggota 2) setelah src/analytics/sqi.rs masuk
+        sqi: sqi_score,
     };
     print!("{}", render_dashboard(&view, opts));
 }
