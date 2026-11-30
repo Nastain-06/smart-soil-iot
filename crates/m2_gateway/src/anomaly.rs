@@ -192,12 +192,8 @@ pub fn rule_ec(raw: &RawReading) -> Option<String> {
 }
 
 /// Daftar aturan standar untuk 4 parameter wajib tanah gambut.
-pub const STANDARD_PEATLAND_RULES: [RuleFn; 4] = [
-    rule_moisture,
-    rule_temperature,
-    rule_ph,
-    rule_ec,
-];
+pub const STANDARD_PEATLAND_RULES: [RuleFn; 4] =
+    [rule_moisture, rule_temperature, rule_ph, rule_ec];
 
 /// Fungsi murni: Memeriksa seluruh parameter sensor pada [`RawReading`] menggunakan
 /// *Higher-Order Function* [`evaluate_with_rules`].
@@ -214,9 +210,9 @@ pub fn determine_quality(raw: &RawReading) -> QualityFlag {
         classify_ec(raw.ec_raw),
     ];
 
-    if statuses.iter().any(|s| *s == SensorStatus::CriticalAnomaly) {
+    if statuses.contains(&SensorStatus::CriticalAnomaly) {
         QualityFlag::Bad
-    } else if statuses.iter().any(|s| *s == SensorStatus::Warning) {
+    } else if statuses.contains(&SensorStatus::Warning) {
         QualityFlag::Suspect
     } else {
         QualityFlag::Good

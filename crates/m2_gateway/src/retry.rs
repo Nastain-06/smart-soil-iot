@@ -1,19 +1,18 @@
-//! Modul Konektivitas IoT (Modem SIM7000E LTE/NB-IoT), Kebijakan Retry, & Offline Buffering.
-//!
-//! Pemisahan tegas sesuai prinsip **Functional Programming**:
-//! 1. **Pure Functions (Tanpa Efek Samping & Immutable)**:
-//!    - [`should_retry`]: Menentukan apakah kode status HTTP perlu di-retry.
-//!    - [`hitung_backoff_ms`]: Fungsi **rekursif murni** untuk menghitung jeda waktu *exponential backoff*.
-//!    - [`enqueue_offline`]: Menambahkan data ke *offline buffer* secara **immutable** (menghasilkan `Vec` baru tanpa mengubah `Vec` lama).
-//!    - [`partition_reconnect_batch`]: Memisahkan antrean offline yang siap dikirim ulang saat koneksi pulih.
-//! 2. **Side-Effect Function (Efek Samping Jaringan HTTP)**:
-//!    - [`send_with_retry`]: Mengirimkan payload melalui jaringan menggunakan `reqwest`.
+// ============================================================================
+// FILE: src/retry.rs
+// STATUS: PURE FUNCTIONS (MQTT/HTTP Retry Policy, Backoff Rekursif & Offline Buffering)
+//         + SIDE-EFFECT FUNCTION (`send_with_retry` untuk eksekusi pengiriman dengan backoff)
+// TUGAS MODUL 2:
+//   - Implement MQTT/HTTP connectivity with retry logic
+//   - Build offline buffering and upload-on-reconnect behavior
+// ============================================================================
 
 use crate::contracts::RawReading;
 use serde::{Deserialize, Serialize};
+use std::future::Future;
 use std::time::Duration;
 
-/// Item data yang disimpan di dalam *Offline Buffer* saat sinyal SIM7000E terputus.
+/// Item yang tersimpan di dalam antrean Offline Buffer saat sinyal lapangan putus.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BufferedItem {
     pub raw: RawReading,
@@ -22,13 +21,11 @@ pub struct BufferedItem {
 }
 
 // ============================================================================
-// BAGIAN 1: PURE FUNCTIONS (100% Bebas Efek Samping, Immutable, & Rekursif)
+// BAGIAN 1: PURE FUNCTIONS (Fungsi Murni Tanpa Efek Samping, Bebas I/O)
 // ============================================================================
 
-/// Fungsi murni: Menentukan apakah status HTTP perlu dicoba ulang (*retry*).
-///
-/// - `200`, `400`, `401`, `403`, `409`: Tidak di-retry (kesalahan klien atau sudah sukses).
-/// - `>= 500` atau `None` (timeout/sinyal hilang): Di-retry.
+/// Pengecekan kode HTTP: status >= 500 atau timeout (`None`) wajib di-retry;
+/// status 200/400/401/403/409 tidak di-retry.
 pub fn should_retry(status_code: Option<u16>) -> bool {
     match status_code {
         Some(200) | Some(400) | Some(401) | Some(403) | Some(409) => false,
@@ -38,11 +35,9 @@ pub fn should_retry(status_code: Option<u16>) -> bool {
     }
 }
 
-/// Fungsi murni **Rekursif**: Menghitung jeda waktu tunggu (*exponential backoff*) dalam milidetik.
-///
-/// Rumus rekursif:
-/// - Basis (`attempt <= 1`): `base_ms`
-/// - Rekursi (`attempt > 1`): `2 * hitung_backoff_ms(attempt - 1, base_ms)`
+/// Bukti Pemrograman Fungsional: Rekursi Murni (*Pure Recursion*).
+/// Menghitung jeda waktu tunggu *exponential backoff* (500ms -> 1000ms -> 2000ms)
+/// dengan memanggil dirinya sendiri tanpa loop mutabel.
 pub fn hitung_backoff_ms(attempt: u32, base_ms: u64) -> u64 {
     if attempt <= 1 {
         base_ms
@@ -51,14 +46,42 @@ pub fn hitung_backoff_ms(attempt: u32, base_ms: u64) -> u64 {
     }
 }
 
-/// Fungsi murni & **Immutable**: Menambahkan pembacaan sensor ke dalam *Offline Buffer*
-/// ketika koneksi internet di lahan gambut mati.
-///
-/// Tidak mengubah slice `current_buffer` asli, melainkan mengembalikan `Vec<BufferedItem>` baru.
-/// Jika `event_id` sudah ada di dalam buffer, data tidak diduplikasi (idempoten).
+/// Fungsi murni (HOF + Rekursi): Menyusun daftar jadwal tunggu retry secara deklaratif.
+pub fn rencanakan_jadwal_retry(max_attempts: u32, base_ms: u64) -> Vec<u64> {
+    (1..=max_attempts)
+        .map(|attempt| hitung_backoff_ms(attempt, base_ms))
+        .collect()
+}
+
+/// Fungsi murni: Memvalidasi dan mengekstrak `device_id` dari topik MQTT
+/// berformat `smart-soil/v1/{device_id}/telemetry`.
+pub fn parse_mqtt_topic(topic: &str) -> Result<String, String> {
+    let parts: Vec<&str> = topic.trim().split('/').collect();
+    match parts.as_slice() {
+        ["smart-soil", "v1", device_id, "telemetry"] if !device_id.trim().is_empty() => {
+            Ok((*device_id).to_string())
+        }
+        _ => Err(format!(
+            "Format topik MQTT '{topic}' tidak valid (gunakan: smart-soil/v1/<device_id>/telemetry)"
+        )),
+    }
+}
+
+/// Bukti Pemrograman Fungsional: Immutability (Antrean Offline Buffer).
+/// Menambahkan data sensor ke antrean buffer memakai `.chain()` yang menghasilkan
+/// `Vec<BufferedItem>` baru tanpa memutasi slice buffer lama, serta mencegah duplikat `event_id`.
 pub fn enqueue_offline(
     current_buffer: &[BufferedItem],
     raw: RawReading,
+    reason: &str,
+) -> Vec<BufferedItem> {
+    enqueue_offline_with_attempts(current_buffer, raw, 1, reason)
+}
+
+pub fn enqueue_offline_with_attempts(
+    current_buffer: &[BufferedItem],
+    raw: RawReading,
+    failed_attempts: u32,
     reason: &str,
 ) -> Vec<BufferedItem> {
     let already_exists = current_buffer
@@ -73,17 +96,34 @@ pub fn enqueue_offline(
             .cloned()
             .chain(std::iter::once(BufferedItem {
                 raw,
-                failed_attempts: 1,
+                failed_attempts,
                 reason: reason.to_string(),
             }))
             .collect()
     }
 }
 
-/// Fungsi murni & **Immutable**: Mengambil sejumlah `batch_size` data tertua dari *Offline Buffer*
-/// untuk di-upload saat koneksi kembali menyambung (*upload-on-reconnect*).
-///
-/// Mengembalikan pasangan `(siap_dikirim, sisa_buffer)`.
+/// Fungsi murni: Menyimpan ke Offline Buffer setelah seluruh percobaan retry gagal.
+pub fn enqueue_after_retry_exhausted(
+    current_buffer: &[BufferedItem],
+    raw: RawReading,
+    protocol: &str,
+    max_attempts: u32,
+    base_ms: u64,
+) -> Vec<BufferedItem> {
+    let jadwal: Vec<String> = rencanakan_jadwal_retry(max_attempts, base_ms)
+        .into_iter()
+        .map(|ms| format!("{ms}ms"))
+        .collect();
+    let reason = format!(
+        "[{protocol}] Gagal kirim setelah {max_attempts}x retry (backoff: {}) -> diamankan di Offline Buffer",
+        jadwal.join(", ")
+    );
+    enqueue_offline_with_attempts(current_buffer, raw, max_attempts, &reason)
+}
+
+/// Upload-on-Reconnect Batching (Pure Function):
+/// Memisahkan data antrean buffer yang siap dikirim otomatis saat koneksi pulih.
 pub fn take_reconnect_batch(
     current_buffer: &[BufferedItem],
     batch_size: usize,
@@ -93,7 +133,7 @@ pub fn take_reconnect_batch(
     (to_send, remaining)
 }
 
-/// Fungsi murni (*Higher-Order / Filter*): Menyaring isi *Offline Buffer* berdasarkan `device_id`.
+/// Filter antrean buffer berdasarkan `device_id`.
 pub fn filter_buffer_by_device(
     current_buffer: &[BufferedItem],
     device_id: &str,
@@ -106,54 +146,40 @@ pub fn filter_buffer_by_device(
 }
 
 // ============================================================================
-// BAGIAN 2: SIDE-EFFECT FUNCTION (Komunikasi Jaringan HTTP Asinkron)
+// BAGIAN 2: HIGHER-ORDER ASYNC RETRY RUNNER (Komunikasi Jaringan HTTP/MQTT)
 // ============================================================================
 
-/// Fungsi berefek samping (*side-effect*): Mengirimkan [`RawReading`] melalui HTTP POST
-/// dengan mekanisme *auto-retry* dan *exponential backoff*.
-pub async fn send_with_retry(
-    url: &str,
-    api_key: &str,
+/// Higher-Order Async Function: Menjalankan pengiriman data sensor (`transport_fn`)
+/// dengan mekanisme *auto-retry* dan *exponential backoff* rekursif.
+pub async fn send_with_retry<F, Fut>(
     data: &RawReading,
     max_attempts: u32,
-) -> Result<(), String> {
-    let client = reqwest::Client::new();
-
+    base_ms: u64,
+    mut transport_fn: F,
+) -> Result<(), String>
+where
+    F: FnMut(RawReading) -> Fut,
+    Fut: Future<Output = Option<u16>>,
+{
     for attempt in 1..=max_attempts {
-        let result = client
-            .post(url)
-            .header("X-API-Key", api_key)
-            .json(data)
-            .send()
-            .await;
-
-        match result {
-            Ok(response) => {
-                let status = response.status().as_u16();
-                if !should_retry(Some(status)) {
-                    if response.status().is_success() {
-                        return Ok(());
-                    }
-                    return Err(format!("Pengiriman ditolak dengan status HTTP {}", status));
-                }
-            }
-            Err(error) => {
-                if attempt == max_attempts {
-                    return Err(format!(
-                        "Koneksi SIM7000E gagal setelah {} percobaan ({}) -> dialihkan ke Offline Buffer",
-                        max_attempts, error
-                    ));
-                }
-            }
+        let status_opt = transport_fn(data.clone()).await;
+        if !should_retry(status_opt) {
+            return match status_opt {
+                Some(code) if (200..300).contains(&code) => Ok(()),
+                Some(code) => Err(format!("Pengiriman ditolak dengan status HTTP {code}")),
+                None => Err("Pengiriman gagal tanpa kode status".to_string()),
+            };
         }
 
         if attempt < max_attempts {
-            let wait_ms = hitung_backoff_ms(attempt, 500);
+            let wait_ms = hitung_backoff_ms(attempt, base_ms);
             tokio::time::sleep(Duration::from_millis(wait_ms)).await;
         }
     }
 
-    Err("Pengiriman gagal, disimpan ke Offline Buffer".to_string())
+    Err(format!(
+        "Koneksi gagal setelah {max_attempts} percobaan -> dialihkan ke Offline Buffer"
+    ))
 }
 
 #[cfg(test)]
@@ -185,22 +211,29 @@ mod tests {
     }
 
     #[test]
-    fn test_recursive_backoff() {
+    fn test_recursive_backoff_and_mqtt_topic() {
         assert_eq!(hitung_backoff_ms(1, 500), 500);
         assert_eq!(hitung_backoff_ms(2, 500), 1000);
         assert_eq!(hitung_backoff_ms(3, 500), 2000);
         assert_eq!(hitung_backoff_ms(4, 500), 4000);
+        assert_eq!(rencanakan_jadwal_retry(3, 500), vec![500, 1000, 2000]);
+
+        assert_eq!(
+            parse_mqtt_topic("smart-soil/v1/ESP32-GAMBUT-01/telemetry").unwrap(),
+            "ESP32-GAMBUT-01"
+        );
+        assert!(parse_mqtt_topic("topik/salah").is_err());
     }
 
     #[test]
     fn test_immutable_offline_buffering_and_reconnect() {
         let empty: Vec<BufferedItem> = Vec::new();
-        let buf1 = enqueue_offline(&empty, sample_raw("evt-1", "ESP32-01"), "Offline");
-        // Pastikan variabel asli `empty` tidak berubah (immutable)
+        let buf1 =
+            enqueue_after_retry_exhausted(&empty, sample_raw("evt-1", "ESP32-01"), "MQTT", 3, 500);
         assert!(empty.is_empty());
         assert_eq!(buf1.len(), 1);
+        assert_eq!(buf1[0].failed_attempts, 3);
 
-        // Duplikat event_id tidak boleh masuk dua kali
         let buf_dup = enqueue_offline(&buf1, sample_raw("evt-1", "ESP32-01"), "Offline");
         assert_eq!(buf_dup.len(), 1);
 

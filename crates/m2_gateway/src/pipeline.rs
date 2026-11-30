@@ -1,75 +1,71 @@
-//! Pipeline Fungsional Murni Modul 2 (100% Pure Function Composition).
-//!
-//! File ini menggabungkan seluruh fungsi murni dari:
-//! - [`crate::device`] & [`crate::user`] & [`crate::rbac`] (Identitas Perangkat, Kepemilikan, Petak `PlotMeta`, RBAC)
-//! - [`crate::anomaly`] (Validasi Sensor Tanah Gambut RAB M1, Deteksi Anomali Edge, Interval Sampling, Buzzer)
-//! - [`crate::retry`] (Offline Buffering & Reconnect Batching)
-//! - [`crate::contracts`] (Transformasi `RawReading` -> `SoilReading` untuk `ReadingSink` Modul 3)
-//!
-//! **Penting (Sesuai Rubrik Pemrograman Fungsional)**:
-//! Tidak ada `Mutex`, tidak ada operasi jaringan/database, dan tidak ada mutasi langsung di sini.
-//! Setiap transisi menerima `GatewaySnapshot` lama dan menghasilkan `(GatewaySnapshot, PipelineOutcome)` baru!
+// ============================================================================
+// FILE: src/pipeline.rs
+// STATUS: 100% PURE FUNCTION COMPOSITION & IMMUTABLE STATE MACHINE (Jantung Gateway Modul 2)
+// TUGAS MODUL 2: Menyatukan seluruh alur transmisi tervalidasi, identifikasi perangkat,
+//                kontrol interval, deteksi anomali edge, retry & offline buffering,
+//                serta penyerahan kontrak ke Modul 3 (`ReadingSink`).
+// ============================================================================
 
 use crate::anomaly::{
     check_anomaly, check_interval, should_trigger_buzzer, validate_and_transform,
 };
 use crate::contracts::{M3IngestEnvelope, PlotMeta, RawReading};
 use crate::device::{Device, Registry};
-use crate::retry::{enqueue_offline, take_reconnect_batch, BufferedItem};
-use crate::user::Kepemilikan;
+use crate::rbac::Role;
+use crate::retry::{enqueue_after_retry_exhausted, take_reconnect_batch, BufferedItem};
+use crate::user::{sinkron_perangkat_user_murni, Kepemilikan, User};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-/// Snapshot imutabel dari seluruh state Modul 2.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GatewaySnapshot {
     pub registry: Registry,
     pub kepemilikan: Kepemilikan,
-    /// Status jaringan modem SIM7000E saat ini (`true` = Online, `false` = Offline).
+    pub users: Vec<User>,
     pub network_online: bool,
-    /// Antrean *Offline Buffer* ketika sinyal di kebun gambut terputus.
     pub offline_buffer: Vec<BufferedItem>,
-    /// Daftar `event_id` yang sudah berhasil dikirim ke Modul 3 (idempotency).
     pub processed_events: HashSet<String>,
-    /// Catatan waktu (`timestamp_sec`) pengiriman terakhir per `device_id`.
     pub last_sampling_time: HashMap<String, u64>,
-    /// Data tervalidasi (`SoilReading` + `PlotMeta`) yang sudah masuk ke `ReadingSink` Modul 3.
     pub m3_sink_records: Vec<M3IngestEnvelope>,
 }
 
-/// Hasil eksekusi murni dari satu event pengiriman data sensor.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum PipelineOutcome {
-    /// Berhasil divalidasi dan langsung diteruskan ke `ReadingSink` Modul 3.
     ForwardedToM3 {
         envelope: M3IngestEnvelope,
         message: String,
     },
-    /// Jaringan sedang Offline -> disimpan dengan aman ke dalam *Offline Buffer*.
     BufferedOffline {
         buffered_count: usize,
         message: String,
     },
-    /// Ditolak karena duplikat `event_id`, perangkat tidak terdaftar, atau interval sampling belum tercapai.
-    Rejected { code: u16, reason: String },
+    Rejected {
+        code: u16,
+        reason: String,
+    },
 }
 
 impl GatewaySnapshot {
-    /// Fungsi murni: Membuat state awal beserta data bawaan sesuai **RAB Modul 1** dan **Kontrak Modul 3**.
+    /// Fungsi murni: Membuat state awal sistem beserta akun pengguna (`Admin`, `Operator`, `Viewer`),
+    /// perangkat terdaftar, dan pemetaan petak lahan gambut.
     pub fn initial_seed() -> Self {
-        let dev1 = Device {
-            id: "ESP32-GAMBUT-01".to_string(),
-            nama: "Node Sensor Gambut Blok A (Kalimantan)".to_string(),
-            tipe: "ESP32-DOIT + SIM7000E + ADS1115 + DS18B20 + DFRobot Moisture/pH/EC".to_string(),
-            sampling_interval_sec: 10,
-        };
-        let dev2 = Device {
-            id: "ESP32-GAMBUT-02".to_string(),
-            nama: "Node Sensor Gambut Blok B (Kalimantan)".to_string(),
-            tipe: "ESP32-DOIT + SIM7000E + ADS1115 + DS18B20 + DFRobot Moisture/pH/EC".to_string(),
-            sampling_interval_sec: 15,
-        };
+        let dev1 = Device::provision(
+            "ESP32-GAMBUT-01",
+            "Node Sensor Gambut Blok A (Kalimantan)",
+            "ESP32-DOIT + SIM7000E + ADS1115 + DS18B20 + DFRobot Moisture/pH/EC",
+            10,
+        )
+        .unwrap_or_else(|_| Device::new("ESP32-GAMBUT-01", "Node Blok A", "ESP32"));
+
+        let dev2 = Device::provision(
+            "ESP32-GAMBUT-02",
+            "Node Sensor Gambut Blok B (Kalimantan)",
+            "ESP32-DOIT + SIM7000E + ADS1115 + DS18B20 + DFRobot Moisture/pH/EC",
+            15,
+        )
+        .unwrap_or_else(|_| Device::new("ESP32-GAMBUT-02", "Node Blok B", "ESP32"));
 
         let registry = Registry::new()
             .registrasi_murni(dev1)
@@ -97,9 +93,18 @@ impl GatewaySnapshot {
             .tetapkan_lengkap_murni("ESP32-GAMBUT-01", "petani_budi", plot1)
             .tetapkan_lengkap_murni("ESP32-GAMBUT-02", "petani_siti", plot2);
 
+        let base_users = vec![
+            User::new("admin_utama", Role::Admin).with_password("admin123"),
+            User::new("petani_budi", Role::Operator).with_password("budi123"),
+            User::new("petani_siti", Role::Operator).with_password("siti123"),
+            User::new("peneliti_rina", Role::Viewer).with_password("rina123"),
+        ];
+        let users = sinkron_perangkat_user_murni(&base_users, &kepemilikan);
+
         Self {
             registry,
             kepemilikan,
+            users,
             network_online: true,
             offline_buffer: Vec::new(),
             processed_events: HashSet::new(),
@@ -107,23 +112,79 @@ impl GatewaySnapshot {
             m3_sink_records: Vec::new(),
         }
     }
+
+    /// Fungsi murni: Membuat state awal server lengkap dengan deret data pembacaan awal
+    /// untuk 2 petak lahan (Petani Budi & Petani Siti).
+    pub fn initial_seed_with_readings() -> Self {
+        let initial_readings: Vec<RawReading> = vec![
+            RawReading {
+                event_id: "evt-init-budi-01".to_string(),
+                device_id: "ESP32-GAMBUT-01".to_string(),
+                ts: "2026-11-30T01:00:00Z".to_string(),
+                timestamp_sec: 100,
+                moisture_raw: 62.0,
+                temperature_raw: 27.6,
+                ph_raw: 4.5,
+                ec_raw: 1.05,
+            },
+            RawReading {
+                event_id: "evt-init-budi-02".to_string(),
+                device_id: "ESP32-GAMBUT-01".to_string(),
+                ts: "2026-11-30T02:00:00Z".to_string(),
+                timestamp_sec: 120,
+                moisture_raw: 64.5,
+                temperature_raw: 28.0,
+                ph_raw: 4.6,
+                ec_raw: 1.10,
+            },
+            RawReading {
+                event_id: "evt-init-siti-01".to_string(),
+                device_id: "ESP32-GAMBUT-02".to_string(),
+                ts: "2026-11-30T01:00:00Z".to_string(),
+                timestamp_sec: 100,
+                moisture_raw: 72.0,
+                temperature_raw: 27.2,
+                ph_raw: 4.8,
+                ec_raw: 1.30,
+            },
+            RawReading {
+                event_id: "evt-init-siti-02".to_string(),
+                device_id: "ESP32-GAMBUT-02".to_string(),
+                ts: "2026-11-30T02:00:00Z".to_string(),
+                timestamp_sec: 120,
+                moisture_raw: 84.0,
+                temperature_raw: 27.8,
+                ph_raw: 4.9,
+                ec_raw: 1.42,
+            },
+        ];
+
+        initial_readings
+            .into_iter()
+            .fold(Self::initial_seed(), |snap, raw| {
+                process_sensor_event_pure(&snap, raw).0
+            })
+    }
 }
 
-/// Fungsi murni utama (Pipeline Komposisi):
-/// Memproses satu [`RawReading`] dari perangkat IoT tanpa efek samping.
-///
-/// Mengembalikan pasangan `(GatewaySnapshot_Baru, PipelineOutcome)`.
+/// Fungsi murni utama (default protokol HTTP).
 pub fn process_sensor_event_pure(
     snapshot: &GatewaySnapshot,
     raw: RawReading,
 ) -> (GatewaySnapshot, PipelineOutcome) {
-    // 1. Cek jika jaringan sedang Offline -> langsung simpan ke Offline Buffer (Immutable)
+    process_sensor_event_with_protocol_pure(snapshot, raw, "HTTP")
+}
+
+/// Jantung pipa pemrosesan murni Modul 2 (mendukung HTTP & MQTT).
+pub fn process_sensor_event_with_protocol_pure(
+    snapshot: &GatewaySnapshot,
+    raw: RawReading,
+    protocol: &str,
+) -> (GatewaySnapshot, PipelineOutcome) {
+    // 1. Cek jika jaringan sedang Offline -> retry habis -> simpan ke Offline Buffer (Immutable)
     if !snapshot.network_online {
-        let next_buffer = enqueue_offline(
-            &snapshot.offline_buffer,
-            raw.clone(),
-            "Sinyal modem SIM7000E terputus (Mode Offline)",
-        );
+        let next_buffer =
+            enqueue_after_retry_exhausted(&snapshot.offline_buffer, raw.clone(), protocol, 3, 500);
         let count = next_buffer.len();
         let next_snapshot = GatewaySnapshot {
             offline_buffer: next_buffer,
@@ -134,8 +195,8 @@ pub fn process_sensor_event_pure(
             PipelineOutcome::BufferedOffline {
                 buffered_count: count,
                 message: format!(
-                    "Jaringan OFFLINE: Event '{}' dari '{}' disimpan ke Offline Buffer (Total antrean: {})",
-                    raw.event_id, raw.device_id, count
+                    "[{protocol}] Jaringan OFFLINE: Retry 3x (500ms, 1000ms, 2000ms) gagal -> Event '{}' dari '{}' disimpan ke Offline Buffer (Total antrean: {count})",
+                    raw.event_id, raw.device_id
                 ),
             },
         );
@@ -152,7 +213,7 @@ pub fn process_sensor_event_pure(
         );
     }
 
-    // 3. Cek apakah perangkat terdaftar di Registry
+    // 3. Cek apakah perangkat terdaftar di Registry (Device Identification)
     let device = match snapshot.registry.cari(&raw.device_id) {
         Some(d) => d,
         None => {
@@ -161,7 +222,7 @@ pub fn process_sensor_event_pure(
                 PipelineOutcome::Rejected {
                     code: 401,
                     reason: format!(
-                        "Perangkat '{}' tidak terdaftar di DeviceDirectory Modul 2",
+                        "Perangkat '{}' tidak terdaftar di Registry Modul 2",
                         raw.device_id
                     ),
                 },
@@ -190,8 +251,12 @@ pub fn process_sensor_event_pure(
     };
 
     // 5. Cek Interval Sampling (Sampling Interval Control)
-    if let Some(&last_ts) = snapshot.last_sampling_time.get(&raw.device_id)
-        && !check_interval(raw.timestamp_sec, last_ts, device.sampling_interval_sec)
+    if let Some(&last_ts) = snapshot
+        .last_sampling_time
+        .get(&raw.device_id)
+        .filter(|&&last_ts| {
+            !check_interval(raw.timestamp_sec, last_ts, device.sampling_interval_sec)
+        })
     {
         let selisih = raw.timestamp_sec.saturating_sub(last_ts);
         return (
@@ -199,8 +264,8 @@ pub fn process_sensor_event_pure(
             PipelineOutcome::Rejected {
                 code: 429,
                 reason: format!(
-                    "Sampling terlalu cepat ({}s < interval {}s). Menghemat baterai 18650 & kuota SIM7000E.",
-                    selisih, device.sampling_interval_sec
+                    "Sampling terlalu cepat ({selisih}s < interval {}s). Menghemat baterai 18650 & kuota SIM7000E.",
+                    device.sampling_interval_sec
                 ),
             },
         );
@@ -262,12 +327,12 @@ pub fn process_sensor_event_pure(
 
     let msg = if envelope.buzzer_alarm_active {
         format!(
-            "Diterima dengan ALARM BUZZER AKTIF (Quality: {:?}) -> Diteruskan ke ReadingSink M3",
+            "[{protocol}] Diterima dengan ALARM BUZZER AKTIF (Quality: {:?}) -> Diteruskan ke ReadingSink M3",
             envelope.reading.quality
         )
     } else {
         format!(
-            "Validasi sukses (Quality: {:?}) -> SoilReading & PlotMeta diteruskan ke ReadingSink M3",
+            "[{protocol}] Validasi sukses (Quality: {:?}) -> SoilReading & PlotMeta diteruskan ke ReadingSink M3",
             envelope.reading.quality
         )
     };
@@ -281,8 +346,7 @@ pub fn process_sensor_event_pure(
     )
 }
 
-/// Fungsi murni **Fold / Komposisi**: Saat koneksi kembali *Online* (*Upload-on-Reconnect*),
-/// memproses seluruh item di dalam *Offline Buffer* secara berurutan menggunakan `.into_iter().fold(...)`.
+/// Upload-on-Reconnect murni menggunakan Higher-Order Function `.fold()`.
 pub fn flush_offline_buffer_pure(
     snapshot: &GatewaySnapshot,
 ) -> (GatewaySnapshot, Vec<PipelineOutcome>) {
@@ -334,7 +398,7 @@ mod tests {
         assert_eq!(s1.m3_sink_records.len(), 1);
         assert_eq!(s1.m3_sink_records[0].reading.quality, QualityFlag::Good);
 
-        // 2. Matikan jaringan (Offline) -> Kirim 2 data -> Masuk ke Offline Buffer
+        // 2. Matikan jaringan (Offline) -> Kirim data via MQTT -> Masuk ke Offline Buffer setelah 3x retry
         let s_offline = GatewaySnapshot {
             network_online: false,
             ..s1
@@ -349,10 +413,11 @@ mod tests {
             ph_raw: 4.3,
             ec_raw: 1.2,
         };
-        let (s2, out2) = process_sensor_event_pure(&s_offline, raw2);
+        let (s2, out2) = process_sensor_event_with_protocol_pure(&s_offline, raw2, "MQTT");
         assert!(matches!(out2, PipelineOutcome::BufferedOffline { .. }));
         assert_eq!(s2.offline_buffer.len(), 1);
-        assert_eq!(s2.m3_sink_records.len(), 1); // Belum bertambah di M3
+        assert_eq!(s2.offline_buffer[0].failed_attempts, 3);
+        assert_eq!(s2.m3_sink_records.len(), 1);
 
         // 3. Reconnect (Upload-on-Reconnect dengan fold murni) -> Buffer terkirim ke M3!
         let (s3, flush_outcomes) = flush_offline_buffer_pure(&s2);

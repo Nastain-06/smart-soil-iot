@@ -6,6 +6,8 @@ edition.workspace = true
 [dependencies]
 soil_contracts = { workspace = true }
 async-trait = { workspace = true }
+serde = { workspace = true }
+tokio = { workspace = true }
 
 [dev-dependencies]
 soil_contracts = { workspace = true, features = ["mock"] }
