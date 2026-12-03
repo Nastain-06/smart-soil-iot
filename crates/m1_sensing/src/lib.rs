@@ -5,8 +5,7 @@
 
 use soil_contracts::reading::NutrientCategory;
 use soil_contracts::{
-    ContractError, PlotId, QualityFlag, RawReading, ReadingValidator, Result,
-    SoilReading,
+    ContractError, PlotId, QualityFlag, RawReading, ReadingValidator, Result, SoilReading,
 };
 
 /// Kalibrasi linear: `nilai = raw * gain + offset`.
