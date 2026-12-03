@@ -36,7 +36,7 @@ const OVERVIEW_ALERT_LIMIT: usize = 200;
 #[derive(Clone)]
 struct AppState {
     platform: Arc<SqlitePlatform>,
-    ingest_token: Option<String>, // kata sandi (boleh kosong)
+    ingest_token: Option<String>,
 }
 
 /// Router tanpa autentikasi (untuk demo dan tes).
@@ -46,7 +46,7 @@ pub fn router(platform: Arc<SqlitePlatform>) -> Router {
 
 /// Router dengan token pengiriman data (dipakai M2 lewat HTTP).
 pub fn router_with_token(platform: Arc<SqlitePlatform>, ingest_token: Option<String>) -> Router {
-    let state: AppState = AppState {
+    let state = AppState {
         platform,
         ingest_token,
     };
@@ -57,8 +57,8 @@ pub fn router_with_token(platform: Arc<SqlitePlatform>, ingest_token: Option<Str
         .route("/api/v1/overview", get(overview))
         .route("/api/v1/plots", get(list_plots).post(create_plot))
         .route("/api/v1/devices", get(list_devices))
-        .route("/api/v1/devices/{id}/series", get(series_device))
         .route("/api/v1/devices/{id}/latest", get(latest_device))
+        .route("/api/v1/devices/{id}/series", get(series_device))
         .route("/api/v1/devices/{id}/health", get(health_device))
         .route("/api/v1/plots/{id}/latest", get(latest))
         .route("/api/v1/plots/{id}/series", get(series))
@@ -99,6 +99,12 @@ fn bad_request(msg: &str) -> ApiError {
     ApiError(ContractError::Validation(msg.to_string()))
 }
 
+fn clamp_hours(hours: Option<i64>) -> i64 {
+    hours
+        .unwrap_or(DEFAULT_RANGE_HOURS)
+        .clamp(1, MAX_RANGE_HOURS)
+}
+
 async fn dashboard() -> Html<&'static str> {
     Html(DASHBOARD_HTML)
 }
@@ -121,6 +127,17 @@ async fn list_plots(State(s): State<AppState>) -> ApiResult<Vec<PlotMeta>> {
     Ok(Json(s.platform.list_plots()?))
 }
 
+async fn create_plot(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(new): Json<NewPlot>,
+) -> Result<(StatusCode, Json<PlotMeta>), ApiError> {
+    check_token(&s, &headers)?;
+    let meta = PlotMeta::from_new(new)?;
+    s.platform.register_plot(meta.clone())?;
+    Ok((StatusCode::CREATED, Json(meta)))
+}
+
 async fn list_devices(State(s): State<AppState>) -> ApiResult<Vec<DeviceMeta>> {
     Ok(Json(s.platform.list_devices()?))
 }
@@ -132,19 +149,7 @@ async fn latest_device(
     let reading = s.platform.latest_usable_for_device(&id)?.ok_or_else(|| {
         ContractError::NotFound(format!("belum ada data layak pakai untuk perangkat {id}"))
     })?;
-
     Ok(Json(reading))
-}
-
-async fn create_plot(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    Json(new): Json<NewPlot>,
-) -> Result<(StatusCode, Json<PlotMeta>), ApiError> {
-    check_token(&s, &headers)?;
-    let meta = PlotMeta::from_new(new)?;
-    s.platform.register_plot(meta.clone())?;
-    Ok((StatusCode::CREATED, Json(meta)))
 }
 
 async fn latest(State(s): State<AppState>, Path(id): Path<PlotId>) -> ApiResult<SoilReading> {
@@ -185,35 +190,48 @@ struct DeviceSeriesResponse {
     change: Option<Change>,
 }
 
+fn parse_series_range(q: &SeriesQuery) -> Result<(DateTime<Utc>, DateTime<Utc>, i64), ApiError> {
+    let to = q.to.unwrap_or_else(Utc::now);
+    let from = q.from.unwrap_or(to - Duration::hours(DEFAULT_RANGE_HOURS));
+    if from >= to {
+        return Err(bad_request("'from' harus lebih awal dari 'to'"));
+    }
+    if to - from > Duration::hours(MAX_RANGE_HOURS) {
+        return Err(bad_request("rentang waktu maksimal 366 hari"));
+    }
+    let interval = q
+        .interval_secs
+        .unwrap_or_else(|| auto_interval_secs((to - from).num_seconds()));
+    if interval <= 0 {
+        return Err(bad_request("interval_secs harus > 0"));
+    }
+    Ok((from, to, interval))
+}
+
+fn build_series(
+    readings: &[SoilReading],
+    param: Parameter,
+    interval: i64,
+) -> (Vec<Bucket>, Option<Change>) {
+    let mut points = Vec::new();
+    for r in readings {
+        if r.is_usable() {
+            points.push((r.ts, r.value(param)));
+        }
+    }
+    let buckets = bucketize(&points, interval);
+    let change = period_change(&buckets);
+    (buckets, change)
+}
+
 async fn series(
     State(s): State<AppState>,
     Path(id): Path<PlotId>,
     Query(q): Query<SeriesQuery>,
 ) -> ApiResult<SeriesResponse> {
-    let to = q.to.unwrap_or_else(Utc::now);
-    let from = q.from.unwrap_or(to - Duration::hours(DEFAULT_RANGE_HOURS));
-
-    if from >= to {
-        return Err(bad_request("'from' harus lebih awal dari 'to'"));
-    }
-
-    if to - from > Duration::hours(MAX_RANGE_HOURS) {
-        return Err(bad_request("rentang waktu maksimal 366 hari"));
-    }
-
-    let interval = q
-        .interval_secs
-        .unwrap_or_else(|| auto_interval_secs((to - from).num_seconds()));
-
-    if interval <= 0 {
-        return Err(bad_request("interval_secs harus > 0"));
-    }
-
+    let (from, to, interval) = parse_series_range(&q)?;
     let window = s.platform.window(&id, from, to).await?;
-    let points: Vec<_> = window.series(q.param);
-    let buckets = bucketize(&points, interval);
-    let change = period_change(&buckets);
-
+    let (buckets, change) = build_series(&window.readings, q.param, interval);
     Ok(Json(SeriesResponse {
         plot_id: id,
         parameter: q.param,
@@ -230,40 +248,14 @@ async fn series_device(
     Path(id): Path<DeviceId>,
     Query(q): Query<SeriesQuery>,
 ) -> ApiResult<DeviceSeriesResponse> {
-    let to = q.to.unwrap_or_else(Utc::now);
-    let from = q.from.unwrap_or(to - Duration::hours(DEFAULT_RANGE_HOURS));
-
-    if from >= to {
-        return Err(bad_request("'from' harus lebih awal dari 'to'"));
-    }
-
-    if to - from > Duration::hours(MAX_RANGE_HOURS) {
-        return Err(bad_request("rentang waktu maksimal 366 hari"));
-    }
-
-    let interval = q
-        .interval_secs
-        .unwrap_or_else(|| auto_interval_secs((to - from).num_seconds()));
-
-    if interval <= 0 {
-        return Err(bad_request("interval_secs harus > 0"));
-    }
-
+    let (from, to, interval) = parse_series_range(&q)?;
     let device = s
         .platform
         .device(&id)?
         .ok_or_else(|| ContractError::NotFound(format!("perangkat {id} tidak ditemukan")))?;
-
     let readings = s.platform.window_for_device(&id, from, to)?;
     let plot_id = readings.first().map(|r| r.plot_id).or(device.plot_id);
-    let points: Vec<_> = readings
-        .iter()
-        .filter(|r| r.is_usable())
-        .map(|r| (r.ts, r.value(q.param)))
-        .collect();
-    let buckets = bucketize(&points, interval);
-    let change = period_change(&buckets);
-
+    let (buckets, change) = build_series(&readings, q.param, interval);
     Ok(Json(DeviceSeriesResponse {
         device_id: id,
         plot_id,
@@ -329,27 +321,21 @@ async fn health_device(
         .platform
         .device(&id)?
         .ok_or_else(|| ContractError::NotFound(format!("perangkat {id} tidak ditemukan")))?;
-
     let now = Utc::now();
     let expected = q
         .expected_interval_secs
         .unwrap_or(DEFAULT_EXPECTED_SECS)
         .max(1);
-
     let mut readings =
         s.platform
             .window_for_device(&id, now - Duration::hours(DEFAULT_RANGE_HOURS), now)?;
-
     if readings.is_empty() {
         readings.extend(s.platform.latest_for_device(&id)?);
     }
-
-    let health = sensor_health(&readings, now, expected);
-
     Ok(Json(DeviceHealthResponse {
         device_id: id,
         plot_id: device.plot_id,
-        health,
+        health: sensor_health(&readings, now, expected),
     }))
 }
 
@@ -366,16 +352,17 @@ struct CompareQuery {
 }
 
 fn parse_plot_ids(raw: &str) -> Result<Vec<PlotId>, ApiError> {
-    let ids = raw
-        .split(',')
-        .map(str::trim)
-        .filter(|x| !x.is_empty())
-        .map(|part| {
-            part.parse::<uuid::Uuid>()
-                .map(PlotId)
-                .map_err(|_| bad_request("id petak tidak valid"))
-        })
-        .collect::<Result<Vec<PlotId>, ApiError>>()?;
+    let mut ids = Vec::new();
+    for part in raw.split(',') {
+        let text = part.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let uuid = text
+            .parse::<uuid::Uuid>()
+            .map_err(|_| bad_request("id petak tidak valid"))?;
+        ids.push(PlotId(uuid));
+    }
     if ids.is_empty() {
         return Err(bad_request("parameter 'plots' tidak boleh kosong"));
     }
@@ -389,10 +376,7 @@ async fn compare(
     State(s): State<AppState>,
     Query(q): Query<CompareQuery>,
 ) -> ApiResult<Vec<ParamSummary>> {
-    let hours = q
-        .hours
-        .unwrap_or(DEFAULT_RANGE_HOURS)
-        .clamp(1, MAX_RANGE_HOURS);
+    let hours = clamp_hours(q.hours);
     let ids = parse_plot_ids(&q.plots)?;
     let now = Utc::now();
     let mut summaries = Vec::new();
@@ -429,44 +413,33 @@ async fn compare_devices(
     State(s): State<AppState>,
     Query(q): Query<CompareDevicesQuery>,
 ) -> ApiResult<Vec<DeviceParamSummary>> {
-    let hours = q
-        .hours
-        .unwrap_or(DEFAULT_RANGE_HOURS)
-        .clamp(1, MAX_RANGE_HOURS);
-
+    let hours = clamp_hours(q.hours);
     let now = Utc::now();
     let from = now - Duration::hours(hours);
-
-    let devices = s.platform.list_devices()?;
     let mut summaries = Vec::new();
 
-    for device in devices {
+    for device in s.platform.list_devices()? {
         let readings = s.platform.window_for_device(&device.device_id, from, now)?;
+        let mut count = 0usize;
+        let mut sum = 0.0f32;
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        let mut latest = None;
 
-        let values: Vec<f32> = readings
-            .iter()
-            .filter(|reading| reading.is_usable())
-            .map(|reading| reading.value(q.param))
-            .filter(|value| value.is_finite())
-            .collect();
-
-        let count = values.len();
-
-        let latest = readings
-            .iter()
-            .rev()
-            .find(|reading| reading.is_usable())
-            .map(|reading| reading.value(q.param))
-            .filter(|value| value.is_finite());
-
-        let mean = if count > 0 {
-            Some(values.iter().sum::<f32>() / count as f32)
-        } else {
-            None
-        };
-
-        let min = values.iter().copied().reduce(f32::min);
-        let max = values.iter().copied().reduce(f32::max);
+        for r in &readings {
+            let v = r.value(q.param);
+            if r.is_usable() && v.is_finite() {
+                count += 1;
+                sum += v;
+                if v < min {
+                    min = v;
+                }
+                if v > max {
+                    max = v;
+                }
+                latest = Some(v);
+            }
+        }
 
         summaries.push(DeviceParamSummary {
             device_id: device.device_id,
@@ -474,9 +447,9 @@ async fn compare_devices(
             plot_id: device.plot_id,
             parameter: q.param,
             count,
-            mean,
-            min,
-            max,
+            mean: (count > 0).then(|| sum / count as f32),
+            min: (count > 0).then_some(min),
+            max: (count > 0).then_some(max),
             latest,
         });
     }
@@ -504,10 +477,7 @@ async fn overview(
     State(s): State<AppState>,
     Query(q): Query<OverviewQuery>,
 ) -> ApiResult<OverviewResponse> {
-    let hours = q
-        .hours
-        .unwrap_or(DEFAULT_RANGE_HOURS)
-        .clamp(1, MAX_RANGE_HOURS);
+    let hours = clamp_hours(q.hours);
     let slots = q.slots.unwrap_or(DEFAULT_SLOTS).clamp(2, MAX_SLOTS);
     let expected_secs = q
         .expected_interval_secs
@@ -545,10 +515,18 @@ async fn overview(
 }
 
 fn tokens_match(expected: &str, given: Option<&str>) -> bool {
-    given.is_some_and(|g| {
-        let (a, b) = (expected.as_bytes(), g.as_bytes());
-        a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-    })
+    let Some(g) = given else {
+        return false;
+    };
+    let (a, b) = (expected.as_bytes(), g.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 fn check_token(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
