@@ -3,9 +3,10 @@ use crate::aggregate::{
     Change, Health, ParamSummary,
 };
 use crate::alerts::{filter_and_dedupe, AlertFilter};
+use crate::devices::DeviceMeta;
 use crate::overview::{build_plot_overview, OverviewWindow, PlotOverview};
 use crate::plots::{NewPlot, PlotMeta};
-use crate::MemoryPlatform;
+use crate::SqlitePlatform;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
@@ -23,7 +24,7 @@ const DASHBOARD_CSS: &str = include_str!("../../../web/style.css");
 const DASHBOARD_JS: &str = include_str!("../../../web/script.js");
 
 const DEFAULT_EXPECTED_SECS: i64 = 600;
-const MAX_RANGE_HOURS: i64 = 24 * 90;
+const MAX_RANGE_HOURS: i64 = 24 * 366;
 const DEFAULT_RANGE_HOURS: i64 = 24;
 const DEFAULT_SLOTS: usize = 24;
 const MAX_SLOTS: usize = 240;
@@ -34,17 +35,17 @@ const OVERVIEW_ALERT_LIMIT: usize = 200;
 
 #[derive(Clone)]
 struct AppState {
-    platform: Arc<MemoryPlatform>,
+    platform: Arc<SqlitePlatform>,
     ingest_token: Option<String>, // kata sandi (boleh kosong)
 }
 
 /// Router tanpa autentikasi (untuk demo dan tes).
-pub fn router(platform: Arc<MemoryPlatform>) -> Router {
+pub fn router(platform: Arc<SqlitePlatform>) -> Router {
     router_with_token(platform, None)
 }
 
 /// Router dengan token pengiriman data (dipakai M2 lewat HTTP).
-pub fn router_with_token(platform: Arc<MemoryPlatform>, ingest_token: Option<String>) -> Router {
+pub fn router_with_token(platform: Arc<SqlitePlatform>, ingest_token: Option<String>) -> Router {
     let state: AppState = AppState {
         platform,
         ingest_token,
@@ -55,11 +56,16 @@ pub fn router_with_token(platform: Arc<MemoryPlatform>, ingest_token: Option<Str
         .route("/script.js", get(script_js))
         .route("/api/v1/overview", get(overview))
         .route("/api/v1/plots", get(list_plots).post(create_plot))
+        .route("/api/v1/devices", get(list_devices))
+        .route("/api/v1/devices/{id}/series", get(series_device))
+        .route("/api/v1/devices/{id}/latest", get(latest_device))
+        .route("/api/v1/devices/{id}/health", get(health_device))
         .route("/api/v1/plots/{id}/latest", get(latest))
         .route("/api/v1/plots/{id}/series", get(series))
         .route("/api/v1/plots/{id}/health", get(health))
         .route("/api/v1/alerts", get(alerts))
         .route("/api/v1/compare", get(compare))
+        .route("/api/v1/compare/devices", get(compare_devices))
         .route("/api/v1/readings", post(post_reading))
         .route("/api/v1/readings/batch", post(post_batch))
         .with_state(state)
@@ -115,6 +121,21 @@ async fn list_plots(State(s): State<AppState>) -> ApiResult<Vec<PlotMeta>> {
     Ok(Json(s.platform.list_plots()?))
 }
 
+async fn list_devices(State(s): State<AppState>) -> ApiResult<Vec<DeviceMeta>> {
+    Ok(Json(s.platform.list_devices()?))
+}
+
+async fn latest_device(
+    State(s): State<AppState>,
+    Path(id): Path<DeviceId>,
+) -> ApiResult<SoilReading> {
+    let reading = s.platform.latest_usable_for_device(&id)?.ok_or_else(|| {
+        ContractError::NotFound(format!("belum ada data layak pakai untuk perangkat {id}"))
+    })?;
+
+    Ok(Json(reading))
+}
+
 async fn create_plot(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -152,6 +173,18 @@ struct SeriesResponse {
     change: Option<Change>,
 }
 
+#[derive(Serialize)]
+struct DeviceSeriesResponse {
+    device_id: DeviceId,
+    plot_id: Option<PlotId>,
+    parameter: Parameter,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    interval_secs: i64,
+    buckets: Vec<Bucket>,
+    change: Option<Change>,
+}
+
 async fn series(
     State(s): State<AppState>,
     Path(id): Path<PlotId>,
@@ -159,15 +192,19 @@ async fn series(
 ) -> ApiResult<SeriesResponse> {
     let to = q.to.unwrap_or_else(Utc::now);
     let from = q.from.unwrap_or(to - Duration::hours(DEFAULT_RANGE_HOURS));
+
     if from >= to {
         return Err(bad_request("'from' harus lebih awal dari 'to'"));
     }
+
     if to - from > Duration::hours(MAX_RANGE_HOURS) {
-        return Err(bad_request("rentang waktu maksimal 90 hari"));
+        return Err(bad_request("rentang waktu maksimal 366 hari"));
     }
+
     let interval = q
         .interval_secs
         .unwrap_or_else(|| auto_interval_secs((to - from).num_seconds()));
+
     if interval <= 0 {
         return Err(bad_request("interval_secs harus > 0"));
     }
@@ -176,8 +213,60 @@ async fn series(
     let points: Vec<_> = window.series(q.param);
     let buckets = bucketize(&points, interval);
     let change = period_change(&buckets);
+
     Ok(Json(SeriesResponse {
         plot_id: id,
+        parameter: q.param,
+        from,
+        to,
+        interval_secs: interval,
+        buckets,
+        change,
+    }))
+}
+
+async fn series_device(
+    State(s): State<AppState>,
+    Path(id): Path<DeviceId>,
+    Query(q): Query<SeriesQuery>,
+) -> ApiResult<DeviceSeriesResponse> {
+    let to = q.to.unwrap_or_else(Utc::now);
+    let from = q.from.unwrap_or(to - Duration::hours(DEFAULT_RANGE_HOURS));
+
+    if from >= to {
+        return Err(bad_request("'from' harus lebih awal dari 'to'"));
+    }
+
+    if to - from > Duration::hours(MAX_RANGE_HOURS) {
+        return Err(bad_request("rentang waktu maksimal 366 hari"));
+    }
+
+    let interval = q
+        .interval_secs
+        .unwrap_or_else(|| auto_interval_secs((to - from).num_seconds()));
+
+    if interval <= 0 {
+        return Err(bad_request("interval_secs harus > 0"));
+    }
+
+    let device = s
+        .platform
+        .device(&id)?
+        .ok_or_else(|| ContractError::NotFound(format!("perangkat {id} tidak ditemukan")))?;
+
+    let readings = s.platform.window_for_device(&id, from, to)?;
+    let plot_id = readings.first().map(|r| r.plot_id).or(device.plot_id);
+    let points: Vec<_> = readings
+        .iter()
+        .filter(|r| r.is_usable())
+        .map(|r| (r.ts, r.value(q.param)))
+        .collect();
+    let buckets = bucketize(&points, interval);
+    let change = period_change(&buckets);
+
+    Ok(Json(DeviceSeriesResponse {
+        device_id: id,
+        plot_id,
         parameter: q.param,
         from,
         to,
@@ -196,6 +285,14 @@ struct HealthQuery {
 struct HealthResponse {
     plot_id: PlotId,
     device_id: Option<DeviceId>,
+    #[serde(flatten)]
+    health: Health,
+}
+
+#[derive(Serialize)]
+struct DeviceHealthResponse {
+    device_id: DeviceId,
+    plot_id: Option<PlotId>,
     #[serde(flatten)]
     health: Health,
 }
@@ -220,6 +317,39 @@ async fn health(
         plot_id: id,
         device_id,
         health: sensor_health(&readings, now, expected),
+    }))
+}
+
+async fn health_device(
+    State(s): State<AppState>,
+    Path(id): Path<DeviceId>,
+    Query(q): Query<HealthQuery>,
+) -> ApiResult<DeviceHealthResponse> {
+    let device = s
+        .platform
+        .device(&id)?
+        .ok_or_else(|| ContractError::NotFound(format!("perangkat {id} tidak ditemukan")))?;
+
+    let now = Utc::now();
+    let expected = q
+        .expected_interval_secs
+        .unwrap_or(DEFAULT_EXPECTED_SECS)
+        .max(1);
+
+    let mut readings =
+        s.platform
+            .window_for_device(&id, now - Duration::hours(DEFAULT_RANGE_HOURS), now)?;
+
+    if readings.is_empty() {
+        readings.extend(s.platform.latest_for_device(&id)?);
+    }
+
+    let health = sensor_health(&readings, now, expected);
+
+    Ok(Json(DeviceHealthResponse {
+        device_id: id,
+        plot_id: device.plot_id,
+        health,
     }))
 }
 
@@ -274,6 +404,84 @@ async fn compare(
         summaries.extend(summarize(id, &window.readings, q.param));
     }
     Ok(Json(rank_by_mean(summaries)))
+}
+
+#[derive(Deserialize)]
+struct CompareDevicesQuery {
+    param: Parameter,
+    hours: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct DeviceParamSummary {
+    device_id: DeviceId,
+    device_name: String,
+    plot_id: Option<PlotId>,
+    parameter: Parameter,
+    count: usize,
+    mean: Option<f32>,
+    min: Option<f32>,
+    max: Option<f32>,
+    latest: Option<f32>,
+}
+
+async fn compare_devices(
+    State(s): State<AppState>,
+    Query(q): Query<CompareDevicesQuery>,
+) -> ApiResult<Vec<DeviceParamSummary>> {
+    let hours = q
+        .hours
+        .unwrap_or(DEFAULT_RANGE_HOURS)
+        .clamp(1, MAX_RANGE_HOURS);
+
+    let now = Utc::now();
+    let from = now - Duration::hours(hours);
+
+    let devices = s.platform.list_devices()?;
+    let mut summaries = Vec::new();
+
+    for device in devices {
+        let readings = s.platform.window_for_device(&device.device_id, from, now)?;
+
+        let values: Vec<f32> = readings
+            .iter()
+            .filter(|reading| reading.is_usable())
+            .map(|reading| reading.value(q.param))
+            .filter(|value| value.is_finite())
+            .collect();
+
+        let count = values.len();
+
+        let latest = readings
+            .iter()
+            .rev()
+            .find(|reading| reading.is_usable())
+            .map(|reading| reading.value(q.param))
+            .filter(|value| value.is_finite());
+
+        let mean = if count > 0 {
+            Some(values.iter().sum::<f32>() / count as f32)
+        } else {
+            None
+        };
+
+        let min = values.iter().copied().reduce(f32::min);
+        let max = values.iter().copied().reduce(f32::max);
+
+        summaries.push(DeviceParamSummary {
+            device_id: device.device_id,
+            device_name: device.name,
+            plot_id: device.plot_id,
+            parameter: q.param,
+            count,
+            mean,
+            min,
+            max,
+            latest,
+        });
+    }
+
+    Ok(Json(summaries))
 }
 
 #[derive(Deserialize)]
