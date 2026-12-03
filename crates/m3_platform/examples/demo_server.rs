@@ -66,25 +66,47 @@ fn alert(plot_id: PlotId, level: AlertLevel, message: &str, minutes_ago: i64) ->
 #[tokio::main]
 async fn main() {
     let platform = Arc::new(SqlitePlatform::open_in_memory().expect("buka database"));
-    let a = plot("Petak A (Nanas)", -0.5021, 117.1536, 1.5, "nanas");
-    let b = plot("Petak B (Padi)", -0.5068, 117.1612, 2.2, "padi");
+    let a = plot("Petak Nanas Gambut Blok A", -2.2083, 113.9167, 1.5, "nanas");
+    let b = plot(
+        "Petak Padi Rawa Gambut Blok B",
+        -2.2150,
+        113.9220,
+        2.2,
+        "padi-gambut",
+    );
     let device_a = DeviceId::new();
     let device_b = DeviceId::new();
 
-    for (meta, device, seed_no, shift, silent, name) in [
-        (&a, device_a, 1, 0.0, 0, "Sensor Petak A"),
-        (&b, device_b, 2, 22.0, 45, "Sensor Petak B"),
+    for (meta, device, seed_no, shift, silent, name, ext_id) in [
+        (
+            &a,
+            device_a,
+            1,
+            0.0,
+            0,
+            "Node Sensor Gambut Blok A",
+            "ESP32-GAMBUT-01",
+        ),
+        (
+            &b,
+            device_b,
+            2,
+            22.0,
+            45,
+            "Node Sensor Gambut Blok B",
+            "ESP32-GAMBUT-02",
+        ),
     ] {
         platform.register_plot(meta.clone()).expect("simpan petak");
 
         platform
             .register_device(DeviceMeta {
                 device_id: device,
-                external_id: None,
+                external_id: Some(ext_id.into()),
                 name: name.into(),
-                region: Some("Balikpapan".into()),
-                latitude: None,
-                longitude: None,
+                region: Some("Kalimantan".into()),
+                latitude: meta.latitude,
+                longitude: meta.longitude,
                 plot_id: Some(meta.plot_id),
                 plant: meta.plant.clone(),
             })
