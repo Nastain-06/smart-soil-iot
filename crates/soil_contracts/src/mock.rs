@@ -113,8 +113,7 @@ impl FakeSensorGenerator {
         plot_id: PlotId,
         ts: DateTime<Utc>,
     ) -> SoilReading {
-        let jitter =
-            |u: f32, center: f32, spread: f32| center + (u - 0.5) * 2.0 * spread;
+        let jitter = |u: f32, center: f32, spread: f32| center + (u - 0.5) * 2.0 * spread;
 
         let (a, b, c, d, e) = (
             self.next_unit(),
