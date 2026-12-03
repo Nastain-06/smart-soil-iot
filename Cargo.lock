@@ -412,6 +412,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "serde",
+ "serde_json",
  "soil_contracts",
  "tokio",
 ]
