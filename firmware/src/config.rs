@@ -17,7 +17,7 @@ pub const DS18B20_TRIGGER_AT_MS: u64 = 8_500;
 pub const NPK_BAUDRATE: u32 = 9_600;
 pub const NPK_TIMEOUT_MS: u64 = 3_000;
 
-// --- Gravity TDS/EC V1.0 (SEN0244 @ D32) ---
+// --- Gravity TDS/EC V1.0 (SEN0244 @ D33) ---
 pub const ADC_VREF: f32 = 3.3;
 pub const TDS_SAMPLE_COUNT: usize = 30;
 pub const TDS_SAMPLE_INTERVAL_MS: u64 = 100;
