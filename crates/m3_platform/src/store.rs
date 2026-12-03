@@ -17,72 +17,18 @@ use crate::plots::PlotMeta;
 
 const MAX_ALERT_MESSAGE_CHARS: usize = 500;
 
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS readings (
-    device_id    TEXT    NOT NULL,
-    plot_id      TEXT    NOT NULL,
-    ts_ms        INTEGER NOT NULL,
-    moisture     REAL    NOT NULL,
-    temperature  REAL    NOT NULL,
-    ph           REAL    NOT NULL,
-    ec           REAL    NOT NULL,
-    quality      TEXT    NOT NULL,
-    npk_pct      REAL    NOT NULL DEFAULT 0.0,
-    npk_category TEXT    NOT NULL DEFAULT 'ideal',
-    PRIMARY KEY (device_id, ts_ms)
-);
-CREATE INDEX IF NOT EXISTS idx_readings_plot_ts ON readings (plot_id, ts_ms);
-
-CREATE TABLE IF NOT EXISTS alerts (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    plot_id    TEXT    NOT NULL,
-    ts_ms      INTEGER NOT NULL,
-    level      TEXT    NOT NULL,
-    message    TEXT    NOT NULL,
-    provenance TEXT    NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_alerts_plot_ts ON alerts (plot_id, ts_ms);
-
-CREATE TABLE IF NOT EXISTS plots (
-    plot_id   TEXT PRIMARY KEY,
-    name      TEXT NOT NULL,
-    latitude  REAL,
-    longitude REAL,
-    area_ha   REAL,
-    plant     TEXT
-);
-
-CREATE TABLE IF NOT EXISTS devices (
-    device_id   TEXT PRIMARY KEY,
-    external_id TEXT UNIQUE,
-    name        TEXT NOT NULL,
-    region      TEXT,
-    latitude    REAL,
-    longitude   REAL,
-    plot_id     TEXT,
-    plant       TEXT
-);
-
-CREATE TABLE IF NOT EXISTS plot_aliases (
-    external_id TEXT PRIMARY KEY,
-    plot_id     TEXT NOT NULL
-);
-";
+const SCHEMA: &str = include_str!("../sql/schema.sql");
 
 const READING_COLUMNS: &str =
     "device_id, plot_id, ts_ms, moisture, temperature, ph, ec, quality, npk_pct, npk_category";
 const DEVICE_COLUMNS: &str =
     "device_id, external_id, name, region, latitude, longitude, plot_id, plant";
 
-fn poisoned() -> ContractError {
-    ContractError::Storage("lock rusak".into())
-}
-
 fn db(error: rusqlite::Error) -> ContractError {
     ContractError::Storage(error.to_string())
 }
 
-// Fungsi murni: pengubah tipe kontrak <-> teks/angka di tabel.
+// Konversi tipe kontrak <-> teks/angka di SQLite.
 
 fn quality_text(quality: QualityFlag) -> &'static str {
     match quality {
@@ -137,10 +83,6 @@ fn level_from_text(text: &str) -> Option<AlertLevel> {
     }
 }
 
-fn time_from_millis(ms: i64) -> Option<DateTime<Utc>> {
-    Utc.timestamp_millis_opt(ms).single()
-}
-
 fn bad_column(index: usize, why: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(index, Type::Text, why.into())
 }
@@ -152,18 +94,26 @@ fn uuid_at(row: &Row, index: usize) -> rusqlite::Result<uuid::Uuid> {
 
 fn optional_uuid_at(row: &Row, index: usize) -> rusqlite::Result<Option<uuid::Uuid>> {
     let text: Option<String> = row.get(index)?;
-    text.map(|t| uuid::Uuid::parse_str(&t).map_err(|_| bad_column(index, "uuid tidak valid")))
-        .transpose()
+    match text {
+        None => Ok(None),
+        Some(t) => {
+            let id =
+                uuid::Uuid::parse_str(&t).map_err(|_| bad_column(index, "uuid tidak valid"))?;
+            Ok(Some(id))
+        }
+    }
 }
 
 fn time_at(row: &Row, index: usize) -> rusqlite::Result<DateTime<Utc>> {
     let ms: i64 = row.get(index)?;
-    time_from_millis(ms).ok_or_else(|| bad_column(index, "waktu tidak valid"))
+    Utc.timestamp_millis_opt(ms)
+        .single()
+        .ok_or_else(|| bad_column(index, "waktu tidak valid"))
 }
 
 fn reading_from_row(row: &Row) -> rusqlite::Result<SoilReading> {
     let quality: String = row.get(7)?;
-    let npk_category: String = row.get(9)?;
+    let npk_cat: String = row.get(9)?;
     Ok(SoilReading {
         device_id: DeviceId(uuid_at(row, 0)?),
         plot_id: PlotId(uuid_at(row, 1)?),
@@ -171,7 +121,7 @@ fn reading_from_row(row: &Row) -> rusqlite::Result<SoilReading> {
         moisture_pct: row.get::<_, f64>(3)? as f32,
         temperature_c: row.get::<_, f64>(4)? as f32,
         npk_pct: row.get::<_, f64>(8)? as f32,
-        npk_category: nutrient_from_text(&npk_category)
+        npk_category: nutrient_from_text(&npk_cat)
             .ok_or_else(|| bad_column(9, "kategori NPK tidak dikenal"))?,
         ph: row.get::<_, f64>(5)? as f32,
         ec_ms_cm: row.get::<_, f64>(6)? as f32,
@@ -217,29 +167,28 @@ fn device_from_row(row: &Row) -> rusqlite::Result<DeviceMeta> {
     })
 }
 
-fn readings_columns(conn: &Connection) -> Result<Vec<String>> {
-    let mut stmt = conn.prepare("PRAGMA table_info(readings)").map_err(db)?;
-    let rows = stmt
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(db)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db)
-}
-
 fn migrate_readings_table(conn: &Connection) -> Result<()> {
-    let cols = readings_columns(conn)?;
-    if !cols.iter().any(|c| c == "npk_pct") {
-        conn.execute(
+    let cols: Vec<String> = {
+        let mut stmt = conn.prepare("PRAGMA table_info(readings)").map_err(db)?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(db)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db)?
+    };
+    let additions = [
+        (
+            "npk_pct",
             "ALTER TABLE readings ADD COLUMN npk_pct REAL NOT NULL DEFAULT 0.0",
-            [],
-        )
-        .map_err(db)?;
-    }
-    if !cols.iter().any(|c| c == "npk_category") {
-        conn.execute(
+        ),
+        (
+            "npk_category",
             "ALTER TABLE readings ADD COLUMN npk_category TEXT NOT NULL DEFAULT 'ideal'",
-            [],
-        )
-        .map_err(db)?;
+        ),
+    ];
+    for (col_name, sql) in additions {
+        if !cols.iter().any(|c| c == col_name) {
+            conn.execute(sql, []).map_err(db)?;
+        }
     }
     Ok(())
 }
@@ -269,14 +218,35 @@ impl SqlitePlatform {
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
-        self.conn.lock().map_err(|_| poisoned())
+        self.conn
+            .lock()
+            .map_err(|_| ContractError::Storage("lock rusak".into()))
     }
 
-    fn readings_where(&self, sql: &str, args: &[&dyn ToSql]) -> Result<Vec<SoilReading>> {
+    fn query_rows<T, F>(&self, sql: &str, args: &[&dyn ToSql], map_fn: F) -> Result<Vec<T>>
+    where
+        F: FnMut(&Row) -> rusqlite::Result<T>,
+    {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(sql).map_err(db)?;
-        let rows = stmt.query_map(args, reading_from_row).map_err(db)?;
+        let rows = stmt.query_map(args, map_fn).map_err(db)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db)
+    }
+
+    fn latest_reading_where(&self, filter: &str, id: &str) -> Result<Option<SoilReading>> {
+        let sql = format!(
+            "SELECT {READING_COLUMNS} FROM readings WHERE {filter} ORDER BY ts_ms DESC LIMIT 1"
+        );
+        let rows = self.query_rows(&sql, &[&id], reading_from_row)?;
+        Ok(rows.into_iter().next())
+    }
+
+    fn device_where(&self, filter: &str, value: &str) -> Result<Option<DeviceMeta>> {
+        let sql = format!("SELECT {DEVICE_COLUMNS} FROM devices WHERE {filter}");
+        let conn = self.lock()?;
+        conn.query_row(&sql, params![value], device_from_row)
+            .optional()
+            .map_err(db)
     }
 
     /// Simpan satu pembacaan setelah divalidasi. `Ok(false)` berarti duplikat (device + waktu sama).
@@ -305,9 +275,7 @@ impl SqlitePlatform {
             .map_err(db)?;
         Ok(changed == 1)
     }
-}
 
-impl SqlitePlatform {
     pub fn register_plot(&self, meta: PlotMeta) -> Result<()> {
         self.lock()?
             .execute(
@@ -327,15 +295,11 @@ impl SqlitePlatform {
     }
 
     pub fn list_plots(&self) -> Result<Vec<PlotMeta>> {
-        let conn = self.lock()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT plot_id, name, latitude, longitude, area_ha, plant
-                 FROM plots ORDER BY name",
-            )
-            .map_err(db)?;
-        let rows = stmt.query_map([], plot_from_row).map_err(db)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db)
+        self.query_rows(
+            "SELECT plot_id, name, latitude, longitude, area_ha, plant FROM plots ORDER BY name",
+            &[],
+            plot_from_row,
+        )
     }
 
     /// Cari petak lewat id teks dari M2.
@@ -349,12 +313,14 @@ impl SqlitePlatform {
             )
             .optional()
             .map_err(db)?;
-        text.map(|t| {
-            uuid::Uuid::parse_str(&t)
-                .map(PlotId)
-                .map_err(|_| ContractError::Storage("plot_id rusak".into()))
-        })
-        .transpose()
+        match text {
+            None => Ok(None),
+            Some(t) => {
+                let id = uuid::Uuid::parse_str(&t)
+                    .map_err(|_| ContractError::Storage("plot_id rusak".into()))?;
+                Ok(Some(PlotId(id)))
+            }
+        }
     }
 
     /// Catat bahwa id teks dari M2 mengacu ke petak ini.
@@ -369,73 +335,54 @@ impl SqlitePlatform {
     }
 
     pub fn register_device(&self, meta: DeviceMeta) -> Result<()> {
-        self.lock()?
-            .execute(
-                &format!(
-                    "INSERT INTO devices ({DEVICE_COLUMNS})
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                     ON CONFLICT(device_id) DO UPDATE SET
-                        external_id = excluded.external_id,
-                        name = excluded.name,
-                        region = excluded.region,
-                        latitude = excluded.latitude,
-                        longitude = excluded.longitude,
-                        plot_id = excluded.plot_id,
-                        plant = excluded.plant"
-                ),
-                params![
-                    meta.device_id.to_string(),
-                    meta.external_id,
-                    meta.name,
-                    meta.region,
-                    meta.latitude,
-                    meta.longitude,
-                    meta.plot_id.map(|p| p.to_string()),
-                    meta.plant,
-                ],
-            )
-            .map_err(|e| match e {
-                rusqlite::Error::SqliteFailure(f, _)
-                    if f.code == rusqlite::ErrorCode::ConstraintViolation =>
-                {
-                    ContractError::Validation("id eksternal perangkat sudah dipakai".into())
-                }
-                other => db(other),
-            })?;
-        Ok(())
+        let sql = format!(
+            "INSERT INTO devices ({DEVICE_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(device_id) DO UPDATE SET
+                external_id = excluded.external_id,
+                name = excluded.name,
+                region = excluded.region,
+                latitude = excluded.latitude,
+                longitude = excluded.longitude,
+                plot_id = excluded.plot_id,
+                plant = excluded.plant"
+        );
+        let res = self.lock()?.execute(
+            &sql,
+            params![
+                meta.device_id.to_string(),
+                meta.external_id,
+                meta.name,
+                meta.region,
+                meta.latitude,
+                meta.longitude,
+                meta.plot_id.map(|p| p.to_string()),
+                meta.plant,
+            ],
+        );
+        match res {
+            Ok(_) => Ok(()),
+            Err(rusqlite::Error::SqliteFailure(f, _))
+                if f.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                Err(ContractError::Validation(
+                    "id eksternal perangkat sudah dipakai".into(),
+                ))
+            }
+            Err(other) => Err(db(other)),
+        }
     }
 
     pub fn list_devices(&self) -> Result<Vec<DeviceMeta>> {
-        let conn = self.lock()?;
-        let mut stmt = conn
-            .prepare(&format!(
-                "SELECT {DEVICE_COLUMNS} FROM devices ORDER BY name, device_id"
-            ))
-            .map_err(db)?;
-        let rows = stmt.query_map([], device_from_row).map_err(db)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db)
+        let sql = format!("SELECT {DEVICE_COLUMNS} FROM devices ORDER BY name, device_id");
+        self.query_rows(&sql, &[], device_from_row)
     }
 
     pub fn device(&self, device_id: &DeviceId) -> Result<Option<DeviceMeta>> {
-        let conn = self.lock()?;
-        conn.query_row(
-            &format!("SELECT {DEVICE_COLUMNS} FROM devices WHERE device_id = ?1"),
-            params![device_id.to_string()],
-            device_from_row,
-        )
-        .optional()
-        .map_err(db)
+        self.device_where("device_id = ?1", &device_id.to_string())
     }
 
     pub fn device_by_external(&self, external_id: &str) -> Result<Option<DeviceMeta>> {
-        let conn = self.lock()?;
-        conn.query_row(
-            &format!("SELECT {DEVICE_COLUMNS} FROM devices WHERE external_id = ?1"),
-            params![external_id],
-            device_from_row,
-        )
-        .optional()
-        .map_err(db)
+        self.device_where("external_id = ?1", external_id)
     }
 
     /// Pembacaan satu perangkat dalam rentang waktu, urut dari terlama.
@@ -447,76 +394,47 @@ impl SqlitePlatform {
     ) -> Result<Vec<SoilReading>> {
         let device = device_id.to_string();
         let (from_ms, to_ms) = (from.timestamp_millis(), to.timestamp_millis());
-        self.readings_where(
-            &format!(
-                "SELECT {READING_COLUMNS} FROM readings
-                 WHERE device_id = ?1 AND ts_ms BETWEEN ?2 AND ?3
-                 ORDER BY ts_ms ASC"
-            ),
-            &[&device, &from_ms, &to_ms],
-        )
+        let sql = format!(
+            "SELECT {READING_COLUMNS} FROM readings
+             WHERE device_id = ?1 AND ts_ms BETWEEN ?2 AND ?3 ORDER BY ts_ms ASC"
+        );
+        self.query_rows(&sql, &[&device, &from_ms, &to_ms], reading_from_row)
     }
 
     /// Pembacaan terbaru satu perangkat (termasuk yang berstatus Bad).
     pub fn latest_for_device(&self, device_id: &DeviceId) -> Result<Option<SoilReading>> {
-        let device = device_id.to_string();
-        let rows = self.readings_where(
-            &format!(
-                "SELECT {READING_COLUMNS} FROM readings
-                 WHERE device_id = ?1 ORDER BY ts_ms DESC LIMIT 1"
-            ),
-            &[&device],
-        )?;
-        Ok(rows.into_iter().next())
+        self.latest_reading_where("device_id = ?1", &device_id.to_string())
     }
 
     /// Pembacaan terbaru satu perangkat yang layak pakai (bukan Bad atau Calibrating).
     pub fn latest_usable_for_device(&self, device_id: &DeviceId) -> Result<Option<SoilReading>> {
-        let device = device_id.to_string();
-        let rows = self.readings_where(
-            &format!(
-                "SELECT {READING_COLUMNS} FROM readings
-                 WHERE device_id = ?1 AND quality IN ('good', 'suspect')
-                 ORDER BY ts_ms DESC LIMIT 1"
-            ),
-            &[&device],
-        )?;
-        Ok(rows.into_iter().next())
+        self.latest_reading_where(
+            "device_id = ?1 AND quality IN ('good', 'suspect')",
+            &device_id.to_string(),
+        )
     }
 
     pub fn latest_usable(&self, plot_id: &PlotId) -> Result<Option<SoilReading>> {
-        let plot = plot_id.to_string();
-        let rows = self.readings_where(
-            &format!(
-                "SELECT {READING_COLUMNS} FROM readings
-                 WHERE plot_id = ?1 AND quality IN ('good', 'suspect')
-                 ORDER BY ts_ms DESC LIMIT 1"
-            ),
-            &[&plot],
-        )?;
-        Ok(rows.into_iter().next())
-    }
-
-    fn alerts_where(&self, sql: &str, args: &[&dyn ToSql]) -> Result<Vec<Alert>> {
-        let conn = self.lock()?;
-        let mut stmt = conn.prepare(sql).map_err(db)?;
-        let rows = stmt.query_map(args, alert_from_row).map_err(db)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db)
+        self.latest_reading_where(
+            "plot_id = ?1 AND quality IN ('good', 'suspect')",
+            &plot_id.to_string(),
+        )
     }
 
     pub fn all_alerts(&self) -> Result<Vec<Alert>> {
-        self.alerts_where(
+        self.query_rows(
             "SELECT plot_id, ts_ms, level, message, provenance FROM alerts ORDER BY id",
             &[],
+            alert_from_row,
         )
     }
 
     pub fn alerts_for(&self, plot_id: &PlotId) -> Result<Vec<Alert>> {
         let plot = plot_id.to_string();
-        self.alerts_where(
-            "SELECT plot_id, ts_ms, level, message, provenance FROM alerts
-             WHERE plot_id = ?1 ORDER BY id",
+        self.query_rows(
+            "SELECT plot_id, ts_ms, level, message, provenance FROM alerts WHERE plot_id = ?1 ORDER BY id",
             &[&plot],
+            alert_from_row,
         )
     }
 }
@@ -539,14 +457,11 @@ impl ReadingSource for SqlitePlatform {
     ) -> Result<ReadingWindow> {
         let plot = plot_id.to_string();
         let (from_ms, to_ms) = (from.timestamp_millis(), to.timestamp_millis());
-        let readings = self.readings_where(
-            &format!(
-                "SELECT {READING_COLUMNS} FROM readings
-                 WHERE plot_id = ?1 AND ts_ms BETWEEN ?2 AND ?3
-                 ORDER BY ts_ms ASC, device_id ASC"
-            ),
-            &[&plot, &from_ms, &to_ms],
-        )?;
+        let sql = format!(
+            "SELECT {READING_COLUMNS} FROM readings
+             WHERE plot_id = ?1 AND ts_ms BETWEEN ?2 AND ?3 ORDER BY ts_ms ASC, device_id ASC"
+        );
+        let readings = self.query_rows(&sql, &[&plot, &from_ms, &to_ms], reading_from_row)?;
         Ok(ReadingWindow {
             plot_id: *plot_id,
             from,
@@ -556,15 +471,7 @@ impl ReadingSource for SqlitePlatform {
     }
 
     async fn latest(&self, plot_id: &PlotId) -> Result<Option<SoilReading>> {
-        let plot = plot_id.to_string();
-        let rows = self.readings_where(
-            &format!(
-                "SELECT {READING_COLUMNS} FROM readings
-                 WHERE plot_id = ?1 ORDER BY ts_ms DESC LIMIT 1"
-            ),
-            &[&plot],
-        )?;
-        Ok(rows.into_iter().next())
+        self.latest_reading_where("plot_id = ?1", &plot_id.to_string())
     }
 }
 
