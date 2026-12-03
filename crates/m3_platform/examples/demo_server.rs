@@ -41,8 +41,8 @@ fn seed(
             r.quality = QualityFlag::Bad;
         }
         platform
-    .ingest_checked(r)
-    .expect("gagal menyimpan data sensor demo");
+            .ingest_checked(r)
+            .expect("gagal menyimpan data sensor demo");
     }
 }
 
@@ -69,29 +69,29 @@ async fn main() {
     let a = plot("Petak A (Nanas)", -0.5021, 117.1536, 1.5, "nanas");
     let b = plot("Petak B (Padi)", -0.5068, 117.1612, 2.2, "padi");
     let device_a = DeviceId::new();
-let device_b = DeviceId::new();
+    let device_b = DeviceId::new();
 
-for (meta, device, seed_no, shift, silent, name) in [
-    (&a, device_a, 1, 0.0, 0, "Sensor Petak A"),
-    (&b, device_b, 2, 22.0, 45, "Sensor Petak B"),
-] {
-    platform.register_plot(meta.clone()).expect("simpan petak");
+    for (meta, device, seed_no, shift, silent, name) in [
+        (&a, device_a, 1, 0.0, 0, "Sensor Petak A"),
+        (&b, device_b, 2, 22.0, 45, "Sensor Petak B"),
+    ] {
+        platform.register_plot(meta.clone()).expect("simpan petak");
 
-    platform
-        .register_device(DeviceMeta {
-            device_id: device,
-            external_id: None,
-            name: name.into(),
-            region: Some("Balikpapan".into()),
-            latitude: None,
-            longitude: None,
-            plot_id: Some(meta.plot_id),
-            plant: meta.plant.clone(),
-        })
-        .expect("simpan perangkat");
+        platform
+            .register_device(DeviceMeta {
+                device_id: device,
+                external_id: None,
+                name: name.into(),
+                region: Some("Balikpapan".into()),
+                latitude: None,
+                longitude: None,
+                plot_id: Some(meta.plot_id),
+                plant: meta.plant.clone(),
+            })
+            .expect("simpan perangkat");
 
-    seed(&platform, device, meta.plot_id, seed_no, shift, silent);
-}
+        seed(&platform, device, meta.plot_id, seed_no, shift, silent);
+    }
     for al in [
         alert(
             b.plot_id,

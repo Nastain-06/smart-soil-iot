@@ -229,13 +229,7 @@ pub fn validate_reading(r: &SoilReading) -> Result<()> {
 const MAX_CLOCK_SKEW_SECS: i64 = 300;
 
 pub fn validate_integrity(r: &SoilReading, now: DateTime<Utc>) -> Result<()> {
-    let values = [
-        r.moisture_pct,
-        r.temperature_c,
-        r.npk_pct,
-        r.ph,
-        r.ec_ms_cm,
-    ];
+    let values = [r.moisture_pct, r.temperature_c, r.npk_pct, r.ph, r.ec_ms_cm];
     if values.iter().any(|v| !v.is_finite()) {
         return Err(ContractError::Validation(
             "nilai sensor NaN atau tak hingga".into(),

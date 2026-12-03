@@ -129,14 +129,9 @@ async fn latest_device(
     State(s): State<AppState>,
     Path(id): Path<DeviceId>,
 ) -> ApiResult<SoilReading> {
-    let reading = s
-        .platform
-        .latest_usable_for_device(&id)?
-        .ok_or_else(|| {
-            ContractError::NotFound(format!(
-                "belum ada data layak pakai untuk perangkat {id}"
-            ))
-        })?;
+    let reading = s.platform.latest_usable_for_device(&id)?.ok_or_else(|| {
+        ContractError::NotFound(format!("belum ada data layak pakai untuk perangkat {id}"))
+    })?;
 
     Ok(Json(reading))
 }
@@ -333,9 +328,7 @@ async fn health_device(
     let device = s
         .platform
         .device(&id)?
-        .ok_or_else(|| {
-            ContractError::NotFound(format!("perangkat {id} tidak ditemukan"))
-        })?;
+        .ok_or_else(|| ContractError::NotFound(format!("perangkat {id} tidak ditemukan")))?;
 
     let now = Utc::now();
     let expected = q
@@ -343,11 +336,9 @@ async fn health_device(
         .unwrap_or(DEFAULT_EXPECTED_SECS)
         .max(1);
 
-    let mut readings = s.platform.window_for_device(
-        &id,
-        now - Duration::hours(DEFAULT_RANGE_HOURS),
-        now,
-    )?;
+    let mut readings =
+        s.platform
+            .window_for_device(&id, now - Duration::hours(DEFAULT_RANGE_HOURS), now)?;
 
     if readings.is_empty() {
         readings.extend(s.platform.latest_for_device(&id)?);
@@ -450,9 +441,7 @@ async fn compare_devices(
     let mut summaries = Vec::new();
 
     for device in devices {
-        let readings = s
-            .platform
-            .window_for_device(&device.device_id, from, now)?;
+        let readings = s.platform.window_for_device(&device.device_id, from, now)?;
 
         let values: Vec<f32> = readings
             .iter()
