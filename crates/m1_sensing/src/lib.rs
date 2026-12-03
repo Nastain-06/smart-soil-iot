@@ -3,8 +3,10 @@
 //! Implementasi awal: kalibrasi linear (offset + gain) dan pemeriksaan rentang fisik.
 //! TODO kelompok 1: filter noise (median/EMA), deteksi outlier statistik, rekalibrasi otomatis.
 
+use soil_contracts::reading::NutrientCategory;
 use soil_contracts::{
-    ContractError, PlotId, QualityFlag, RawReading, ReadingValidator, Result, SoilReading,
+    ContractError, PlotId, QualityFlag, RawReading, ReadingValidator, Result,
+    SoilReading,
 };
 
 /// Kalibrasi linear: `nilai = raw * gain + offset`.
@@ -29,6 +31,7 @@ impl Linear {
 pub struct Calibration {
     pub moisture: Linear,
     pub temperature: Linear,
+    pub npk: Linear,
     pub ph: Linear,
     pub ec: Linear,
 }
@@ -38,9 +41,20 @@ impl Default for Calibration {
         Self {
             moisture: Linear::IDENTITY,
             temperature: Linear::IDENTITY,
+            npk: Linear::IDENTITY,
             ph: Linear::IDENTITY,
             ec: Linear::IDENTITY,
         }
+    }
+}
+
+fn classify_npk(npk_pct: f32) -> NutrientCategory {
+    if npk_pct < 33.3 {
+        NutrientCategory::TooLittle
+    } else if npk_pct <= 66.6 {
+        NutrientCategory::Ideal
+    } else {
+        NutrientCategory::TooMuch
     }
 }
 
@@ -61,6 +75,7 @@ impl ReadingValidator for RangeValidator {
         let values = [
             raw.moisture_raw,
             raw.temperature_raw,
+            raw.npk_raw,
             raw.ph_raw,
             raw.ec_raw,
         ];
@@ -73,11 +88,13 @@ impl ReadingValidator for RangeValidator {
         let c = &self.calibration;
         let moisture = c.moisture.apply(raw.moisture_raw);
         let temperature = c.temperature.apply(raw.temperature_raw);
+        let npk = c.npk.apply(raw.npk_raw);
         let ph = c.ph.apply(raw.ph_raw);
         let ec = c.ec.apply(raw.ec_raw);
 
         let in_range = (0.0..=100.0).contains(&moisture)
             && (-10.0..=80.0).contains(&temperature)
+            && (0.0..=100.0).contains(&npk)
             && (0.0..=14.0).contains(&ph)
             && (0.0..=20.0).contains(&ec);
 
@@ -87,6 +104,8 @@ impl ReadingValidator for RangeValidator {
             ts: raw.ts,
             moisture_pct: moisture,
             temperature_c: temperature,
+            npk_pct: npk,
+            npk_category: classify_npk(npk),
             ph,
             ec_ms_cm: ec,
             quality: if in_range {
@@ -110,6 +129,7 @@ mod tests {
             ts: Utc::now(),
             moisture_raw: moisture,
             temperature_raw: 27.0,
+            npk_raw: 50.0,
             ph_raw: ph,
             ec_raw: 0.5,
         }
@@ -120,6 +140,7 @@ mod tests {
         let v = RangeValidator::default();
         let r = v.validate(&raw(60.0, 4.0), PlotId::new()).unwrap();
         assert_eq!(r.quality, QualityFlag::Good);
+        assert_eq!(r.npk_category, NutrientCategory::Ideal);
     }
 
     #[test]
