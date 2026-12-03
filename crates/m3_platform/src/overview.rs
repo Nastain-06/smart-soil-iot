@@ -9,6 +9,7 @@ use crate::plots::PlotMeta;
 pub struct ParamSeries {
     pub moisture: Vec<Option<f32>>,
     pub temperature: Vec<Option<f32>>,
+    pub npk: Vec<Option<f32>>,
     pub ph: Vec<Option<f32>>,
     pub ec: Vec<Option<f32>>,
 }
@@ -87,6 +88,7 @@ pub fn build_plot_overview(
     let series = ParamSeries {
         moisture: series_of(Parameter::Moisture),
         temperature: series_of(Parameter::Temperature),
+        npk: series_of(Parameter::Npk),
         ph: series_of(Parameter::Ph),
         ec: series_of(Parameter::Ec),
     };
