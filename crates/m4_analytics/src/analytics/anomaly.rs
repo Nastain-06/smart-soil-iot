@@ -346,6 +346,8 @@ mod tests {
                 ts: t0 + Duration::minutes(10 * i as i64),
                 moisture_pct: m,
                 temperature_c: 27.0,
+                npk_pct: 50.0,
+                npk_category: soil_contracts::reading::NutrientCategory::Ideal,
                 ph,
                 ec_ms_cm: ec,
                 quality: QualityFlag::Good,

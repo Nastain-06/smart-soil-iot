@@ -45,6 +45,8 @@ fn reading(
         ts,
         moisture_pct: values[0],
         temperature_c: values[1],
+        npk_pct: 50.0,
+        npk_category: soil_contracts::reading::NutrientCategory::Ideal,
         ph: values[2],
         ec_ms_cm: values[3],
         quality,

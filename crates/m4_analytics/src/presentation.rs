@@ -184,6 +184,7 @@ fn param_name(p: Parameter) -> &'static str {
     match p {
         Parameter::Moisture => "Kelembapan",
         Parameter::Temperature => "Suhu",
+        Parameter::Npk => "NPK",
         Parameter::Ph => "pH",
         Parameter::Ec => "EC",
     }
@@ -191,7 +192,7 @@ fn param_name(p: Parameter) -> &'static str {
 
 fn param_unit(p: Parameter) -> &'static str {
     match p {
-        Parameter::Moisture => "%",
+        Parameter::Moisture | Parameter::Npk => "%",
         Parameter::Temperature => "C",
         Parameter::Ph => "",
         Parameter::Ec => "mS/cm",
@@ -541,6 +542,8 @@ mod tests {
                     ts: t0 + Duration::minutes(i),
                     moisture_pct: moisture,
                     temperature_c: 27.0,
+                    npk_pct: 50.0,
+                    npk_category: soil_contracts::reading::NutrientCategory::Ideal,
                     ph,
                     ec_ms_cm: 0.5,
                     quality: QualityFlag::Good,

@@ -35,7 +35,7 @@ fn smooth_series(series: &[(DateTime<Utc>, f32)]) -> Vec<(DateTime<Utc>, f32)> {
         .collect()
 }
 
-/// Jalankan pipeline analitik fungsional secara monadik.
+/// Jalankan pipeline analitik fungsional secara monadik tanpa mutasi variabel.
 pub fn process_soil_pipeline(window: &ReadingWindow) -> Result<AnalysisResult> {
     let moisture = window.series(Parameter::Moisture);
     if moisture.is_empty() {
@@ -45,49 +45,54 @@ pub fn process_soil_pipeline(window: &ReadingWindow) -> Result<AnalysisResult> {
     let n = moisture.len() as f32;
     let confidence = Confidence::new(n / 30.0);
 
-    let mut trends: Vec<Trend> = Vec::new();
-    let mut inputs: Vec<String> = vec![
-        format!("samples={}", moisture.len()),
-        format!("aggregation=sma_{SMA_WINDOW}"),
-    ];
-
-    let mut mean_moisture = 0.0f32;
-
-    for &param in &MONITORED_PARAMETERS {
-        let raw = window.series(param);
-        if raw.is_empty() {
-            continue;
-        }
-
-        let smoothed = smooth_series(&raw);
-        let vals_f64: Vec<f64> = smoothed.iter().map(|(_, v)| f64::from(*v)).collect();
-
-        if let Some(avg) = statistics::mean(&vals_f64) {
-            let avg_f32 = avg as f32;
-            if param == Parameter::Moisture {
-                mean_moisture = avg_f32;
+    let per_param: Vec<(Parameter, Option<f32>, Option<Trend>)> = MONITORED_PARAMETERS
+        .iter()
+        .filter_map(|&param| {
+            let raw = window.series(param);
+            if raw.is_empty() {
+                return None;
             }
-            let label = match param {
-                Parameter::Moisture => "mean_moisture_pct",
-                Parameter::Ph => "mean_ph",
-                Parameter::Ec => "mean_ec_ms_cm",
-                Parameter::Temperature => "mean_temperature_c",
-            };
-            inputs.push(format!("{label}={avg_f32:.2}"));
-        }
+            let smoothed = smooth_series(&raw);
+            let vals_f64: Vec<f64> = smoothed.iter().map(|(_, v)| f64::from(*v)).collect();
+            let mean = statistics::mean(&vals_f64).map(|avg| avg as f32);
+            let trend = trends::evaluate_trend(param, &smoothed, confidence);
+            Some((param, mean, trend))
+        })
+        .collect();
 
-        if let Some(t) = trends::evaluate_trend(param, &smoothed, confidence) {
-            trends.push(t);
-        }
-    }
-
-    let mean_of = |param: Parameter| -> Option<f32> {
-        let smoothed = smooth_series(&window.series(param));
-        let vals: Vec<f64> = smoothed.iter().map(|(_, v)| f64::from(*v)).collect();
-        statistics::mean(&vals).map(|avg| avg as f32)
+    let mean_for = |target: Parameter| -> Option<f32> {
+        per_param
+            .iter()
+            .find_map(|&(param, mean, _)| (param == target).then_some(mean).flatten())
     };
-    let mean_ph = mean_of(Parameter::Ph);
-    let mean_ec = mean_of(Parameter::Ec);
+
+    let param_label = |param: Parameter| match param {
+        Parameter::Moisture => "mean_moisture_pct",
+        Parameter::Ph => "mean_ph",
+        Parameter::Ec => "mean_ec_ms_cm",
+        Parameter::Temperature => "mean_temperature_c",
+        Parameter::Npk => "mean_npk_pct",
+    };
+
+    let inputs: Vec<String> =
+        [
+            format!("samples={}", moisture.len()),
+            format!("aggregation=sma_{SMA_WINDOW}"),
+        ]
+        .into_iter()
+        .chain(per_param.iter().filter_map(|&(param, mean, _)| {
+            mean.map(|avg| format!("{}={avg:.2}", param_label(param)))
+        }))
+        .collect();
+
+    let mean_moisture = mean_for(Parameter::Moisture).unwrap_or(0.0);
+    let mean_ph = mean_for(Parameter::Ph);
+    let mean_ec = mean_for(Parameter::Ec);
+
+    let trends: Vec<Trend> = per_param
+        .into_iter()
+        .filter_map(|(_, _, trend)| trend)
+        .collect();
 
     let risks = anomaly::evaluate_risks_full(
         &anomaly::RiskInputs {
@@ -133,6 +138,8 @@ mod tests {
                 ts: t0 + Duration::minutes(10 * i as i64),
                 moisture_pct: 60.0 + (i as f32 * 0.5),
                 temperature_c: 27.0 + (i as f32 * 0.1),
+                npk_pct: 50.0,
+                npk_category: soil_contracts::reading::NutrientCategory::Ideal,
                 ph: 4.5 - (i as f32 * 0.02),
                 ec_ms_cm: 0.5 + (i as f32 * 0.01),
                 quality: QualityFlag::Good,

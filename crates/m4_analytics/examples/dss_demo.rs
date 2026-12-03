@@ -81,6 +81,8 @@ fn trajectory(m: (f32, f32), ph: (f32, f32), ec: (f32, f32)) -> ReadingWindow {
                 ts: t0 + Duration::minutes(10 * i as i64),
                 moisture_pct: lerp(m.0, m.1, i) + wobble,
                 temperature_c: 27.0,
+                npk_pct: 50.0,
+                npk_category: soil_contracts::reading::NutrientCategory::Ideal,
                 ph: lerp(ph.0, ph.1, i) + wobble * 0.02,
                 ec_ms_cm: lerp(ec.0, ec.1, i),
                 quality: QualityFlag::Good,

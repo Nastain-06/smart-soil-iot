@@ -72,7 +72,7 @@ pub fn slope_per_hour(points: &[(DateTime<Utc>, f32)]) -> Option<f32> {
 /// pada masing-masing parameter tanah.
 pub fn trend_threshold(param: Parameter) -> f32 {
     match param {
-        Parameter::Moisture | Parameter::Temperature => 0.5,
+        Parameter::Moisture | Parameter::Temperature | Parameter::Npk => 0.5,
         Parameter::Ph | Parameter::Ec => 0.05,
     }
 }
@@ -291,6 +291,8 @@ mod tests {
                     ts: start + Duration::minutes(10 * i),
                     moisture_pct: 60.0 - 6.0 * frac,
                     temperature_c: 27.0,
+                    npk_pct: 50.0,
+                    npk_category: soil_contracts::reading::NutrientCategory::Ideal,
                     ph: 4.5 - 0.30 * frac,
                     ec_ms_cm: 0.5 + 0.60 * frac,
                     quality: QualityFlag::Good,

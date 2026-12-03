@@ -83,6 +83,8 @@ mod tests {
                     ts: t0 + Duration::minutes(i as i64),
                     moisture_pct: m,
                     temperature_c: 27.0,
+                    npk_pct: 50.0,
+                    npk_category: soil_contracts::reading::NutrientCategory::Ideal,
                     ph,
                     ec_ms_cm: 0.5,
                     quality: q,
