@@ -7,7 +7,7 @@
 //!   lewat dashboard, dengan versi otomatis dan mesin evaluasi yang membaca aturan
 //!   tersebut (`KnowledgeBaseRuleEvaluator`).
 //! - [`api`]: dashboard pakar lewat HTTP (tambah tanaman, tambah aturan, filter petak
-//!   berdasarkan tanaman yang ditanam). Jalankan `cargo run -p m5_expert --example demo_server`.
+//!   berdasarkan tanaman yang ditanam). Jalankan `cargo run -p m5_expert --example expert_dashboard`.
 
 pub mod api;
 pub mod catalog;

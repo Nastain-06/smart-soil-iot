@@ -8,7 +8,7 @@ use chrono::Utc;
 use serde::Deserialize;
 use soil_contracts::{
     ContractError, GrowthStage, PlantId, Priority, RiskKind, RiskLevel, RuleCondition,
-    RuleRepository, TreatmentRule, UserId,
+    TreatmentRule, UserId,
 };
 
 use super::{bad_request, ApiError, ApiResult, AppState};

@@ -161,7 +161,7 @@ Perubahan kontrak wajib lewat PR ke `crates/soil_contracts` dan review lead, ses
     `BasicRuleEvaluator` bila belum ada aturan yang cocok. `M5-06`.
 - **Dashboard pakar sudah ada dan bisa dijalankan**: `src/api.rs` (router axum) + `web/`
   (HTML/CSS/JS statis) menyajikan ketiga fitur D1-D3 lewat UI nyata, bukan cuma trait. Jalankan
-  `cargo run -p m5_expert --example demo_server` lalu buka `http://127.0.0.1:3001`. `M5-07`.
+  `cargo run -p m5_expert --example expert_dashboard` lalu buka `http://127.0.0.1:3001`. `M5-07`.
 - Yang belum: penyimpanan persisten (saat ini in-memory, hilang saat proses restart), penyatuan
   dashboard M5 ke dalam `apps/soil_server`/dashboard M3 bila tim memutuskan satu UI saja, autentikasi
   pakar (saat ini `authored_by` dibuat anonim bila tak diisi), dan resolusi konflik antar-aturan

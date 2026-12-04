@@ -5,7 +5,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use serde::{Deserialize, Serialize};
-use soil_contracts::{PlantCatalog, PlantId, PlotId};
+use soil_contracts::{PlantId, PlotId};
 
 use super::{ApiError, ApiResult, AppState};
 

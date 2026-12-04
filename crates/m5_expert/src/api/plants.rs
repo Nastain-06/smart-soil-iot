@@ -4,7 +4,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
 use serde::Deserialize;
-use soil_contracts::{GrowthStage, PlantCatalog, PlantId, PlantProfile};
+use soil_contracts::{GrowthStage, PlantId, PlantProfile};
 
 use super::{bad_request, ApiError, ApiResult, AppState};
 

@@ -78,10 +78,7 @@ pub struct SoilReading {
 impl SoilReading {
     /// Data dapat digunakan untuk analitik jika kualitasnya Good atau Suspect.
     pub fn is_usable(&self) -> bool {
-        matches!(
-            self.quality,
-            QualityFlag::Good | QualityFlag::Suspect
-        )
+        matches!(self.quality, QualityFlag::Good | QualityFlag::Suspect)
     }
 
     /// Mengambil nilai numerik berdasarkan parameter.

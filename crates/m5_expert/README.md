@@ -23,7 +23,7 @@ Rencana lengkap: [`docs/modules/m5-expert.md`](../../docs/modules/m5-expert.md).
 ## Menjalankan dashboard pakar
 
 ```bash
-cargo run -p m5_expert --example demo_server
+cargo run -p m5_expert --example expert_dashboard
 ```
 
 Buka `http://127.0.0.1:3001` (sudah terisi data contoh: tanaman "nanas"/"padi-gambut" dan satu
