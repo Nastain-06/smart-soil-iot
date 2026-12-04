@@ -6,7 +6,7 @@
 //! 3. Provisioning perangkat, konfigurasi awal, & identifikasi `device_token` ([`device`]).
 //! 4. Pemetaan kepemilikan perangkat-pengguna (`Kepemilikan`) & isolasi data ([`user`], [`rbac`]).
 //! 5. Autentikasi pengguna (`Basic` / `Bearer`) & manajemen peran RBAC ([`user`], [`rbac`]).
-//! 6. Kontrol interval sampling (`HTTP 429`) & deteksi anomali edge 4 sensor gambut + buzzer 5V ([`anomaly`]).
+//! 6. Kontrol interval sampling (`HTTP 429`) & deteksi anomali edge 5 sensor gambut (termasuk NPK & konversi EC µS/cm -> mS/cm) + buzzer 5V ([`anomaly`], [`contracts`]).
 
 pub mod anomaly;
 pub mod contracts;
@@ -90,6 +90,7 @@ mod tests {
     use super::*;
     use chrono::Utc;
     use soil_contracts::mock::InMemoryReadingStore;
+    use soil_contracts::reading::NutrientCategory;
     use soil_contracts::QualityFlag;
 
     struct PassThrough;
@@ -102,6 +103,8 @@ mod tests {
                 ts: raw.ts,
                 moisture_pct: raw.moisture_raw,
                 temperature_c: raw.temperature_raw,
+                npk_pct: raw.npk_raw,
+                npk_category: NutrientCategory::Ideal,
                 ph: raw.ph_raw,
                 ec_ms_cm: raw.ec_raw,
                 quality: QualityFlag::Good,
@@ -115,6 +118,7 @@ mod tests {
             ts: Utc::now(),
             moisture_raw: 60.0,
             temperature_raw: 27.0,
+            npk_raw: 50.0,
             ph_raw: 4.0,
             ec_raw: 0.5,
         }

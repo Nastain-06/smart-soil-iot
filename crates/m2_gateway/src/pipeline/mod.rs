@@ -1,19 +1,19 @@
 // ============================================================================
-// FILE: src/pipeline.rs
+// FILE: src/pipeline/mod.rs
 // STATUS: 100% PURE FUNCTION COMPOSITION & IMMUTABLE STATE MACHINE (Jantung Gateway Modul 2)
-// TUGAS MODUL 2: Menyatukan seluruh alur transmisi tervalidasi, identifikasi perangkat,
-//                kontrol interval, deteksi anomali edge, retry & offline buffering,
-//                serta penyerahan kontrak ke Modul 3 (`ReadingSink`).
 // ============================================================================
+
+mod seed;
+#[cfg(test)]
+mod tests;
 
 use crate::anomaly::{
     check_anomaly, check_interval, should_trigger_buzzer, validate_and_transform,
 };
-use crate::contracts::{M3IngestEnvelope, PlotMeta, RawReading};
-use crate::device::{Device, Registry};
-use crate::rbac::Role;
+use crate::contracts::{parse_m1_snapshot_json, M3IngestEnvelope, RawReading};
+use crate::device::Registry;
 use crate::retry::{enqueue_after_retry_exhausted, take_reconnect_batch, BufferedItem};
-use crate::user::{sinkron_perangkat_user_murni, Kepemilikan, User};
+use crate::user::{Kepemilikan, User};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -47,132 +47,33 @@ pub enum PipelineOutcome {
     },
 }
 
-impl GatewaySnapshot {
-    /// Fungsi murni: Membuat state awal sistem beserta akun pengguna (`Admin`, `Operator`, `Viewer`),
-    /// perangkat terdaftar, dan pemetaan petak lahan gambut.
-    pub fn initial_seed() -> Self {
-        let dev1 = Device::provision(
-            "ESP32-GAMBUT-01",
-            "Node Sensor Gambut Blok A (Kalimantan)",
-            "ESP32-DOIT + SIM7000E + ADS1115 + DS18B20 + DFRobot Moisture/pH/EC",
-            10,
-        )
-        .unwrap_or_else(|_| Device::new("ESP32-GAMBUT-01", "Node Blok A", "ESP32"));
-
-        let dev2 = Device::provision(
-            "ESP32-GAMBUT-02",
-            "Node Sensor Gambut Blok B (Kalimantan)",
-            "ESP32-DOIT + SIM7000E + ADS1115 + DS18B20 + DFRobot Moisture/pH/EC",
-            15,
-        )
-        .unwrap_or_else(|_| Device::new("ESP32-GAMBUT-02", "Node Blok B", "ESP32"));
-
-        let registry = Registry::new()
-            .registrasi_murni(dev1)
-            .and_then(|r| r.registrasi_murni(dev2))
-            .unwrap_or_default();
-
-        let plot1 = PlotMeta {
-            plot_id: "PLOT-KALTENG-01".to_string(),
-            name: "Petak Nanas Gambut Blok A".to_string(),
-            latitude: -2.2083,
-            longitude: 113.9167,
-            area_ha: 1.5,
-            plant: "nanas".to_string(),
-        };
-        let plot2 = PlotMeta {
-            plot_id: "PLOT-KALTENG-02".to_string(),
-            name: "Petak Padi Rawa Gambut Blok B".to_string(),
-            latitude: -2.2150,
-            longitude: 113.9220,
-            area_ha: 2.2,
-            plant: "padi-gambut".to_string(),
-        };
-
-        let kepemilikan = Kepemilikan::new()
-            .tetapkan_lengkap_murni("ESP32-GAMBUT-01", "petani_budi", plot1)
-            .tetapkan_lengkap_murni("ESP32-GAMBUT-02", "petani_siti", plot2);
-
-        let base_users = vec![
-            User::new("admin_utama", Role::Admin).with_password("admin123"),
-            User::new("petani_budi", Role::Operator).with_password("budi123"),
-            User::new("petani_siti", Role::Operator).with_password("siti123"),
-            User::new("peneliti_rina", Role::Viewer).with_password("rina123"),
-        ];
-        let users = sinkron_perangkat_user_murni(&base_users, &kepemilikan);
-
-        Self {
-            registry,
-            kepemilikan,
-            users,
-            network_online: true,
-            offline_buffer: Vec::new(),
-            processed_events: HashSet::new(),
-            last_sampling_time: HashMap::new(),
-            m3_sink_records: Vec::new(),
-        }
-    }
-
-    /// Fungsi murni: Membuat state awal server lengkap dengan deret data pembacaan awal
-    /// untuk 2 petak lahan (Petani Budi & Petani Siti).
-    pub fn initial_seed_with_readings() -> Self {
-        let initial_readings: Vec<RawReading> = vec![
-            RawReading {
-                event_id: "evt-init-budi-01".to_string(),
-                device_id: "ESP32-GAMBUT-01".to_string(),
-                ts: "2026-11-30T01:00:00Z".to_string(),
-                timestamp_sec: 100,
-                moisture_raw: 62.0,
-                temperature_raw: 27.6,
-                ph_raw: 4.5,
-                ec_raw: 1.05,
-            },
-            RawReading {
-                event_id: "evt-init-budi-02".to_string(),
-                device_id: "ESP32-GAMBUT-01".to_string(),
-                ts: "2026-11-30T02:00:00Z".to_string(),
-                timestamp_sec: 120,
-                moisture_raw: 64.5,
-                temperature_raw: 28.0,
-                ph_raw: 4.6,
-                ec_raw: 1.10,
-            },
-            RawReading {
-                event_id: "evt-init-siti-01".to_string(),
-                device_id: "ESP32-GAMBUT-02".to_string(),
-                ts: "2026-11-30T01:00:00Z".to_string(),
-                timestamp_sec: 100,
-                moisture_raw: 72.0,
-                temperature_raw: 27.2,
-                ph_raw: 4.8,
-                ec_raw: 1.30,
-            },
-            RawReading {
-                event_id: "evt-init-siti-02".to_string(),
-                device_id: "ESP32-GAMBUT-02".to_string(),
-                ts: "2026-11-30T02:00:00Z".to_string(),
-                timestamp_sec: 120,
-                moisture_raw: 84.0,
-                temperature_raw: 27.8,
-                ph_raw: 4.9,
-                ec_raw: 1.42,
-            },
-        ];
-
-        initial_readings
-            .into_iter()
-            .fold(Self::initial_seed(), |snap, raw| {
-                process_sensor_event_pure(&snap, raw).0
-            })
-    }
-}
-
 /// Fungsi murni utama (default protokol HTTP).
 pub fn process_sensor_event_pure(
     snapshot: &GatewaySnapshot,
     raw: RawReading,
 ) -> (GatewaySnapshot, PipelineOutcome) {
     process_sensor_event_with_protocol_pure(snapshot, raw, "HTTP")
+}
+
+/// Fungsi murni: Menerima JSON snapshot langsung dari firmware ESP32 Modul 1,
+/// mengonversinya (termasuk EC µS/cm -> mS/cm dan NPK 0..300 -> 0..100%),
+/// lalu menjalankan pipa pemrosesan Modul 2 secara imutabel.
+pub fn process_m1_snapshot_pure(
+    snapshot: &GatewaySnapshot,
+    m1_json: &str,
+    event_id: &str,
+    device_id: &str,
+    ts: &str,
+    timestamp_sec: u64,
+    protocol: &str,
+) -> (GatewaySnapshot, PipelineOutcome) {
+    match parse_m1_snapshot_json(m1_json, event_id, device_id, ts, timestamp_sec) {
+        Ok(raw) => process_sensor_event_with_protocol_pure(snapshot, raw, protocol),
+        Err(reason) => (
+            snapshot.clone(),
+            PipelineOutcome::Rejected { code: 400, reason },
+        ),
+    }
 }
 
 /// Jantung pipa pemrosesan murni Modul 2 (mendukung HTTP & MQTT).
@@ -370,59 +271,4 @@ pub fn flush_offline_buffer_pure(
             (next_snap, next_outcomes)
         },
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::contracts::QualityFlag;
-
-    #[test]
-    fn test_end_to_end_pure_pipeline_and_offline_reconnect() {
-        let s0 = GatewaySnapshot::initial_seed();
-
-        let raw1 = RawReading {
-            event_id: "evt-100".to_string(),
-            device_id: "ESP32-GAMBUT-01".to_string(),
-            ts: "2026-11-01T10:00:00Z".to_string(),
-            timestamp_sec: 1000,
-            moisture_raw: 65.0,
-            temperature_raw: 28.5,
-            ph_raw: 4.4,
-            ec_raw: 1.1,
-        };
-
-        // 1. Kirim saat Online -> Masuk ke M3 Sink dengan Quality Good
-        let (s1, out1) = process_sensor_event_pure(&s0, raw1);
-        assert!(matches!(out1, PipelineOutcome::ForwardedToM3 { .. }));
-        assert_eq!(s1.m3_sink_records.len(), 1);
-        assert_eq!(s1.m3_sink_records[0].reading.quality, QualityFlag::Good);
-
-        // 2. Matikan jaringan (Offline) -> Kirim data via MQTT -> Masuk ke Offline Buffer setelah 3x retry
-        let s_offline = GatewaySnapshot {
-            network_online: false,
-            ..s1
-        };
-        let raw2 = RawReading {
-            event_id: "evt-101".to_string(),
-            device_id: "ESP32-GAMBUT-01".to_string(),
-            ts: "2026-11-01T10:00:20Z".to_string(),
-            timestamp_sec: 1020,
-            moisture_raw: 62.0,
-            temperature_raw: 29.0,
-            ph_raw: 4.3,
-            ec_raw: 1.2,
-        };
-        let (s2, out2) = process_sensor_event_with_protocol_pure(&s_offline, raw2, "MQTT");
-        assert!(matches!(out2, PipelineOutcome::BufferedOffline { .. }));
-        assert_eq!(s2.offline_buffer.len(), 1);
-        assert_eq!(s2.offline_buffer[0].failed_attempts, 3);
-        assert_eq!(s2.m3_sink_records.len(), 1);
-
-        // 3. Reconnect (Upload-on-Reconnect dengan fold murni) -> Buffer terkirim ke M3!
-        let (s3, flush_outcomes) = flush_offline_buffer_pure(&s2);
-        assert_eq!(flush_outcomes.len(), 1);
-        assert!(s3.offline_buffer.is_empty());
-        assert_eq!(s3.m3_sink_records.len(), 2);
-    }
 }
