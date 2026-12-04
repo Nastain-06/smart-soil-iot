@@ -25,6 +25,13 @@ Status: `todo` / `partial` / `done`.
 | M4-09 | M4 | Regresi linear laju pengeringan kelembapan dalam `%/jam` | `analytics_tests::drying_rate_regression_*` | done |
 | M5-01 | M5 | Rekomendasi khusus tanaman dan fase tumbuh | `m5_expert::tests` | partial |
 | M5-02 | M5 | Rekomendasi dapat ditelusuri (aturan yang menyala) | `m5_expert::tests::fired_rules_are_recorded` | done |
+| M5-03 | M5 | Dashboard pakar: tambah tanaman ke katalog, tolak id duplikat | `m5_expert::catalog::tests::add_plant_then_list_returns_it`, `add_plant_rejects_duplicate_id` | done |
+| M5-04 | M5 | Dashboard pakar: filter petak berdasarkan nama tanaman yang ditanam | `m5_expert::catalog::tests::plots_by_plant_filters_by_assignment`, `assign_plot_requires_known_plant` | done |
+| M5-05 | M5 | Dashboard pakar: tambah/ubah aturan perlakuan per tanaman dengan versi otomatis dan riwayat | `m5_expert::knowledge_base::tests::upsert_rule_assigns_incrementing_version` | done |
+| M5-06 | M5 | Mesin evaluasi memakai aturan pakar spesifik tanaman/fase, jatuh ke aturan dasar bila tak ada yang cocok | `m5_expert::knowledge_base::tests::evaluator_uses_plant_specific_rule_when_condition_matches`, `evaluator_falls_back_when_no_rule_matches`, `evaluator_ignores_rule_for_different_growth_stage` | done |
+| M5-07 | M5 | Dashboard pakar HTTP (tambah tanaman, tambah aturan, filter petak per tanaman) dapat dijalankan dan diuji end-to-end | `m5_expert::api::tests::*`, `cargo run -p m5_expert --example demo_server` | done |
+| M5-08 | M5 | Aturan pakar berbasis pH/EC bisa menyala dari deteksi anomali M4 (`AnalysisResult::anomalies`), bukan hanya dari `RiskScore` di `AnalysisResult::risks` | `m5_expert::tests::level_of_reads_ph_and_ec_from_anomalies_not_just_risks`, `m5_expert::knowledge_base::tests::evaluator_uses_ph_rule_triggered_by_m4_anomaly_not_risk_score` | done |
+| M5-09 | M5 | Orchestrator (`apps/soil_server`) memasang `KnowledgeBaseRuleEvaluator` (bukan `BasicRuleEvaluator`), sehingga aturan pakar M5 benar-benar dipakai saat ada yang cocok, jatuh ke aturan dasar bila kosong | `apps/soil_server/tests/e2e.rs` (`provenance.source` tetap `m5.basic_rules` lewat jalur fallback saat `App::rules` kosong) | done |
 | M6-01 | M6 | Plugin tidak kompatibel ditolak | `m6_plugin::tests::incompatible_plugin_is_rejected` | done |
 | M6-02 | M6 | Enable/disable plugin | `m6_plugin::tests::disabled_plugin_is_hidden` | done |
 | E2E-01 | Semua | Sensor -> validasi -> simpan -> analitik -> rekomendasi | `apps/soil_server/tests/e2e.rs` | done |
