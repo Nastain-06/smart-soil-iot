@@ -96,7 +96,7 @@ fn main() -> ! {
         if let Some((cycle, elapsed_s, total_s)) = actions.progress {
             emit_progress(cycle, elapsed_s, total_s);
         }
-
+///BAIKIN
         if actions.take_snapshot {
             let ph_reading = ph_dms.read_and_stop(&mut adc1);
             let temp_reading = if actions.read_ds18b20 {

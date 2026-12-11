@@ -43,8 +43,8 @@ pub struct PhysicalBounds {
 impl Default for PhysicalBounds {
     fn default() -> Self {
         Self {
-            moisture: PhysicalRange::new(0.0, 100.0),
-            temperature: PhysicalRange::new(-10.0, 80.0),
+            moisture: PhysicalRange::new(0.0, 100.0), ///BAIKIN
+            temperature: PhysicalRange::new(-10.0, 80.0), ///BAIKIN
             npk: PhysicalRange::new(0.0, 100.0),
             ph: PhysicalRange::new(0.0, 14.0),
             ec: PhysicalRange::new(0.0, 20.0),
@@ -57,7 +57,7 @@ impl PhysicalBounds {
     pub fn peatland_tropical() -> Self {
         Self {
             moisture: PhysicalRange::new(0.0, 100.0),
-            temperature: PhysicalRange::new(10.0, 55.0),
+            temperature: PhysicalRange::new(10.0, 55.0), ///BAIKIN
             npk: PhysicalRange::new(0.0, 100.0),
             ph: PhysicalRange::new(2.0, 8.5),
             ec: PhysicalRange::new(0.0, 12.0),
@@ -88,7 +88,7 @@ pub struct RateLimits {
 impl Default for RateLimits {
     fn default() -> Self {
         Self {
-            moisture_per_min: 30.0,
+            moisture_per_min: 30.0, ///BAIKIN
             temperature_per_min: 6.0,
             npk_per_min: 30.0,
             ph_per_min: 2.0,

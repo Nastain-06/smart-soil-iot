@@ -195,7 +195,7 @@ pub struct RecalibrationConfig {
     /// Bobot koreksi offset `0.0..=1.0` agar koreksi bertahap tidak melonjak ekstrem.
     pub smoothing_factor: f32,
 }
-
+//baikin referensi
 impl Default for RecalibrationConfig {
     fn default() -> Self {
         Self {

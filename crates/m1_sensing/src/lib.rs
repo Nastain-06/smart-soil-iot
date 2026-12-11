@@ -245,14 +245,14 @@ mod tests {
             ts: Utc::now() + Duration::seconds(offset_secs),
             moisture_raw: moisture,
             temperature_raw: temp,
-            npk_raw: 50.0,
+            npk_raw: 50.0, ///BAIKIN
             ph_raw: ph,
             ec_raw: 0.5,
         }
     }
 
     fn raw(moisture: f32, ph: f32) -> RawReading {
-        raw_at(DeviceId::new(), 0, moisture, 27.0, ph)
+        raw_at(DeviceId::new(), 0, moisture, 27.0, ph) ///BAIKIN
     }
 
     // --- Test kompatibilitas RangeValidator ---
