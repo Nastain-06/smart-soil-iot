@@ -12,8 +12,8 @@ pub enum FilterMethod {
     /// Exponential Moving Average dengan bobot `alpha` pada rentang `0.0..=1.0`.
     Ema { alpha: f32 },
 }
-/// bAIKIN REF
-/// Menghitung median dari irisan sampel finite secara murni. 
+// bAIKIN REF
+/// Menghitung median dari irisan sampel finite secara murni.
 pub fn median(samples: &[f32]) -> Option<f32> {
     let mut sorted: Vec<f32> = samples.iter().copied().filter(|v| v.is_finite()).collect();
     if sorted.is_empty() {
@@ -30,7 +30,7 @@ pub fn median(samples: &[f32]) -> Option<f32> {
 
 /// Menghitung trimmed mean dengan membuang nilai ekstrem di kedua ujung.
 pub fn trimmed_mean(samples: &[f32], trim: usize) -> Option<f32> {
-    let mut sorted: Vec<f32> = samples.iter().copied().filter(|v| v.is_finite()).collect(); ///PERBAIKAN MUT
+    let mut sorted: Vec<f32> = samples.iter().copied().filter(|v| v.is_finite()).collect(); //PERBAIKAN MUT
     if sorted.is_empty() {
         return None;
     }
@@ -40,7 +40,7 @@ pub fn trimmed_mean(samples: &[f32], trim: usize) -> Option<f32> {
     let sum: f32 = kept.iter().copied().sum();
     Some(sum / kept.len() as f32)
 }
-///PERBAIKAN. 
+//PERBAIKAN.
 /// Menghitung Exponential Moving Average secara fungsional memakai `fold`.
 pub fn ema(samples: &[f32], alpha: f32) -> Option<f32> {
     let a = alpha.clamp(0.0, 1.0);
@@ -60,6 +60,6 @@ pub fn apply_filter(samples: &[f32], method: FilterMethod) -> Option<f32> {
         FilterMethod::None => samples.iter().copied().rev().find(|v| v.is_finite()),
         FilterMethod::Median => median(samples),
         FilterMethod::TrimmedMean { trim } => trimmed_mean(samples, trim),
-        FilterMethod::Ema { alpha } => ema(samples, alpha), ///PERBAIKAN
+        FilterMethod::Ema { alpha } => ema(samples, alpha), //PERBAIKAN
     }
 }
